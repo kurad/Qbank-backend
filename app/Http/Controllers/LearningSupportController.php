@@ -9,6 +9,7 @@ use App\Models\LearningObjective;
 use App\Models\LearningSupportMessage;
 use App\Models\StudentTopicLearningState;
 use App\Models\Topic;
+use App\Models\TutorMessage;
 use App\Models\TutorSession;
 use App\Models\TutorSessionObjective;
 use App\Models\User;
@@ -126,6 +127,119 @@ class LearningSupportController extends Controller
             ->get();
 
         return response()->json(['data' => $threads]);
+    }
+
+    /**
+     * Learners who are held up in the Tutor: a learning check that has been
+     * open for a while, or a next objective that was started but never
+     * introduced. Lets a teacher follow up before the learner has to ask.
+     */
+    public function teacherStalledLearners(Request $request)
+    {
+        $teacher = $this->teacher($request);
+        $hours = max(1, min(720, (int) $request->query('hours', 24)));
+        $cutoff = now()->subHours($hours);
+
+        $periodIds = LearningPeriod::query()
+            ->when(
+                $teacher->role !== 'admin',
+                fn ($query) => $query->where('created_by', $teacher->id)
+            )
+            ->pluck('id');
+
+        $sessions = TutorSession::query()
+            ->whereIn('learning_period_id', $periodIds)
+            ->where('status', 'active')
+            ->with([
+                'student:id,name',
+                'topic:id,topic_name',
+                'learningPeriod:id,title,group_id',
+                'learningPeriod.group:id,group_name',
+                'objectives.learningObjective:id,code,objective',
+            ])
+            ->get();
+
+        if ($sessions->isEmpty()) {
+            return response()->json(['data' => [], 'hours' => $hours]);
+        }
+
+        $checks = TutorMessage::query()
+            ->whereIn('tutor_session_id', $sessions->pluck('id'))
+            ->where('role', 'assistant')
+            ->where('message_type', 'checkpoint')
+            ->whereNotNull('metadata')
+            ->get(['id', 'tutor_session_id', 'metadata', 'created_at'])
+            ->groupBy('tutor_session_id');
+
+        $finished = ['completed', 'mastered', 'needs_review', 'material_gap'];
+        $rows = [];
+
+        foreach ($sessions as $session) {
+            $objectives = $session->objectives->sortBy('objective_order')->values();
+
+            // Same rule the Tutor uses to pick the learner's current objective.
+            $current = $objectives->first(fn ($o) => strtolower((string) $o->status) === 'in_progress')
+                ?? $objectives->first(fn ($o) => !in_array(strtolower((string) $o->status), $finished, true));
+
+            if (!$current) {
+                continue;
+            }
+
+            $reason = null;
+            $since = null;
+
+            $open = ($checks->get($session->id) ?? collect())
+                ->sortByDesc('id')
+                ->first(function ($message) use ($current) {
+                    $checkpoint = $message->metadata['checkpoint'] ?? null;
+
+                    return is_array($checkpoint)
+                        && (int) ($checkpoint['objective_id'] ?? 0) === (int) $current->learning_objective_id
+                        && in_array($checkpoint['status'] ?? 'pending', ['pending', 'retry_ready'], true);
+                });
+
+            if ($open) {
+                $checkpoint = $open->metadata['checkpoint'];
+                $stamp = ($checkpoint['status'] ?? 'pending') === 'retry_ready'
+                    ? ($checkpoint['retry_ready_at'] ?? null)
+                    : ($checkpoint['returned_at'] ?? $checkpoint['generated_at'] ?? null);
+                $since = $stamp ? \Illuminate\Support\Carbon::parse($stamp) : $open->created_at;
+                $reason = ($checkpoint['status'] ?? 'pending') === 'retry_ready' ? 'retry_check' : 'open_check';
+            } elseif (
+                strtolower((string) $current->status) === 'in_progress'
+                && !in_array(strtolower((string) $current->support_status), ['supported', 'supporting_source'], true)
+                && $objectives->contains(fn ($o) => $o->objective_order < $current->objective_order
+                    && in_array(strtolower((string) $o->status), ['completed', 'mastered', 'needs_review'], true))
+            ) {
+                // Previous objective is done but the next one was never introduced.
+                $reason = 'not_introduced';
+                $since = $current->started_at ?? $session->last_activity_at;
+            }
+
+            if (!$reason || !$since || $since->greaterThan($cutoff)) {
+                continue;
+            }
+
+            $rows[] = [
+                'session_id' => $session->id,
+                'reason' => $reason,
+                'since' => $since,
+                'hours' => (int) $since->diffInHours(now()),
+                'last_activity_at' => $session->last_activity_at,
+                'student' => ['id' => $session->student?->id, 'name' => $session->student?->name],
+                'topic' => $session->topic?->topic_name,
+                'class' => $session->learningPeriod?->group?->group_name,
+                'period' => $session->learningPeriod?->title,
+                'objective' => [
+                    'code' => $current->learningObjective?->code,
+                    'text' => $current->learningObjective?->objective,
+                ],
+            ];
+        }
+
+        usort($rows, fn ($a, $b) => $b['hours'] <=> $a['hours']);
+
+        return response()->json(['data' => $rows, 'hours' => $hours]);
     }
 
     public function teacherNeedsReview(Request $request)

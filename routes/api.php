@@ -600,6 +600,7 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::put('/teacher/tutor-history/{tutorSession}/writing/{draft}/review', [TeacherTutorHistoryController::class, 'reviewWriting'])->middleware('throttle:12,1');
 
     Route::get('/teacher/support/needs-review', [LearningSupportController::class, 'teacherNeedsReview']);
+    Route::get('/teacher/support/stalled-learners', [LearningSupportController::class, 'teacherStalledLearners']);
     Route::get('/teacher/support/threads', [LearningSupportController::class, 'teacherThreads']);
     Route::post('/teacher/support/threads', [LearningSupportController::class, 'createThread']);
     Route::post('/teacher/support/threads/{thread}/messages', [LearningSupportController::class, 'addMessage']);

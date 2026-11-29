@@ -194,9 +194,11 @@ class TutorCheckpointService
                 ]);
             }
 
-            if (($checkpoint['status'] ?? 'pending') !== 'pending') {
+            // A check waiting for a retry can also be put aside; otherwise a
+            // learner who got a partial answer could never move on from it.
+            if (!in_array(($checkpoint['status'] ?? 'pending'), ['pending', 'retry_ready'], true)) {
                 throw ValidationException::withMessages([
-                    'checkpoint' => 'Only a pending checkpoint can be skipped.',
+                    'checkpoint' => 'Only an open checkpoint can be skipped.',
                 ]);
             }
 
