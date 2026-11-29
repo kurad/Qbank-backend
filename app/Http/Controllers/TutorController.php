@@ -1513,6 +1513,35 @@ class TutorController extends Controller
         ]);
     }
 
+    public function reopenCheckpoint(
+        Request $request,
+        TutorSession $tutorSession
+    ) {
+        $this->authorizeStudentSession($request, $tutorSession);
+        $this->ensureActiveSession($tutorSession);
+
+        // A check that is already open must be answered first.
+        abort_if(
+            $this->checkpoints->pendingCheckpoint($tutorSession),
+            409,
+            'You already have an open learning check.'
+        );
+
+        $message = $this->checkpoints->reopenSkippedForCurrentObjective($tutorSession);
+
+        abort_unless($message, 404, 'There is no skipped check to return to.');
+
+        return response()->json([
+            'data' => [
+                'session_id' => $tutorSession->id,
+                'checkpoint' => $this->checkpoints->publicCheckpoint($message),
+                'pending_checkpoint' => $this->checkpoints->publicCheckpoint($message),
+                'outstanding_checks' => $this->checkpoints->outstandingCount($tutorSession),
+                'session' => $this->sessionsService->freshSession($tutorSession),
+            ],
+        ]);
+    }
+
     public function sessions(Request $request)
 
     {

@@ -340,6 +340,7 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::post('/tutor/sessions/{tutorSession}/move-on', [TutorController::class, 'moveOnTopic']);
     Route::post('/tutor/sessions/{tutorSession}/checkpoints/{checkpointMessage}/answer', [TutorController::class, 'answerCheckpoint']);
     Route::post('/tutor/sessions/{tutorSession}/checkpoints/{checkpointMessage}/skip', [TutorController::class, 'skipCheckpoint']);
+    Route::post('/tutor/sessions/{tutorSession}/checkpoints/reopen', [TutorController::class, 'reopenCheckpoint']);
     Route::post(
         '/tutor/sessions/{tutorSession}/next-objective',
         [TutorController::class, 'nextObjective']

@@ -244,6 +244,60 @@ class TutorCheckpointService
     }
 
     /**
+     * Skipped check for the objective the learner is working on now.
+     *
+     * Only a check for the current objective can still be answered; checks
+     * for objectives that were resolved later are no longer active.
+     */
+    public function skippedForCurrentObjective(TutorSession $session): ?TutorMessage
+    {
+        $current = $this->sessions->currentObjective($session);
+
+        if (!$current) {
+            return null;
+        }
+
+        return $this->skippedCheckpoints($session)
+            ->first(fn (TutorMessage $message) =>
+                (int) ($message->metadata['checkpoint']['objective_id'] ?? 0)
+                === (int) $current->learning_objective_id
+            );
+    }
+
+    /**
+     * Put the skipped check for the current objective back in front of the learner.
+     */
+    public function reopenSkippedForCurrentObjective(TutorSession $session): ?TutorMessage
+    {
+        $this->ensureActive($session);
+
+        $skipped = $this->skippedForCurrentObjective($session);
+
+        if (!$skipped) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($skipped) {
+            $locked = TutorMessage::query()
+                ->whereKey($skipped->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $metadata = $locked->metadata ?? [];
+
+            if (($metadata['checkpoint']['status'] ?? null) !== 'skipped') {
+                return null;
+            }
+
+            $metadata['checkpoint']['status'] = 'pending';
+            $metadata['checkpoint']['returned_at'] = now()->toISOString();
+            $locked->update(['metadata' => $metadata]);
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
      * Return a skipped check to the student.
      *
      * Reopening the stored check avoids an AI generation request, making
