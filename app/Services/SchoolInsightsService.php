@@ -73,6 +73,29 @@ class SchoolInsightsService
         // ---- results (last 42 days of scored submissions) -----------------------
         $results = $this->scoredResults($studentIds, $now->copy()->subDays(42));
 
+        // Work the teacher omitted from grading never counts toward any average.
+        $assessmentLinks = $groupIds
+            ? DB::table('assessment_groups')
+                ->whereIn('group_id', $groupIds)
+                ->get(['assessment_id', 'group_id', 'grading_omitted_at'])
+            : collect();
+
+        $omittedForStudent = [];
+        $linkedGroupsByAssessment = [];
+        foreach ($assessmentLinks as $link) {
+            if (empty($link->grading_omitted_at)) {
+                $linkedGroupsByAssessment[(int) $link->assessment_id][] = (int) $link->group_id;
+                continue;
+            }
+            foreach ($membersByGroup[$link->group_id] ?? [] as $memberId) {
+                $omittedForStudent[$memberId][(int) $link->assessment_id] = true;
+            }
+        }
+
+        $results = $results->reject(
+            fn ($r) => isset($omittedForStudent[$r->student_id][$r->assessment_id])
+        )->values();
+
         $thisWeek = $results->filter(fn ($r) => $r->at->greaterThanOrEqualTo($weekStart));
         $prevWeek = $results->filter(fn ($r) => $r->at->lt($weekStart) && $r->at->greaterThanOrEqualTo($prevStart));
         $last30 = $results->filter(fn ($r) => $r->at->greaterThanOrEqualTo($now->copy()->subDays(30)));
@@ -81,6 +104,21 @@ class SchoolInsightsService
             'average' => round($rows->avg('pct'), 1),
             'count' => $rows->count(),
         ]);
+
+        // Class average: only work assigned to that class, so a student's
+        // results in another subject do not change this class's number.
+        $classStudentAverage = [];
+        foreach ($last30 as $r) {
+            foreach ($linkedGroupsByAssessment[$r->assessment_id] ?? [] as $gid) {
+                if (in_array($r->student_id, $membersByGroup[$gid] ?? [], true)) {
+                    $classStudentAverage[$gid][$r->student_id][] = $r->pct;
+                }
+            }
+        }
+        $classStudentAverage = array_map(
+            fn ($byStudent) => array_map(fn ($values) => array_sum($values) / count($values), $byStudent),
+            $classStudentAverage
+        );
 
         // ---- overdue, not submitted ---------------------------------------------
         [$overdue, $overdueByStudent, $overdueByGroup] = $this->overdueAssessments(
@@ -97,10 +135,10 @@ class SchoolInsightsService
 
         // ---- class table ------------------------------------------------------------
         $classRows = $groups->map(function (Group $group) use (
-            $membersByGroup, $activity, $avg30ByStudent, $overdueByGroup, $marking
+            $membersByGroup, $activity, $classStudentAverage, $overdueByGroup, $marking
         ) {
             $ids = $membersByGroup[$group->id] ?? [];
-            $averages = collect($ids)->map(fn ($id) => $avg30ByStudent[$id]['average'] ?? null)->filter(fn ($v) => $v !== null);
+            $averages = collect($classStudentAverage[$group->id] ?? [])->values();
             $active = collect($ids)->filter(fn ($id) => ($activity[$id]['this'] ?? 0) > 0)->count();
 
             return [
@@ -114,15 +152,16 @@ class SchoolInsightsService
                 'active_this_week' => $active,
                 'participation' => count($ids) ? (int) round($active / count($ids) * 100) : null,
                 'average' => $averages->isNotEmpty() ? round($averages->avg(), 1) : null,
+                'average_students' => $averages->count(),
                 'overdue_missing' => $overdueByGroup[$group->id] ?? 0,
                 'awaiting_marking' => $marking[$group->id]['count'] ?? 0,
             ];
         })->sortBy('name', SORT_NATURAL | SORT_FLAG_CASE)->values();
 
         // ---- subject/grade table -------------------------------------------------------
-        $areaRows = $classRows->groupBy(fn ($r) => $r['grade_subject_id'] ?? 0)->map(function (Collection $rows) use ($membersByGroup, $activity, $avg30ByStudent) {
+        $areaRows = $classRows->groupBy(fn ($r) => $r['grade_subject_id'] ?? 0)->map(function (Collection $rows) use ($membersByGroup, $activity, $classStudentAverage) {
             $ids = $rows->flatMap(fn ($r) => $membersByGroup[$r['id']] ?? [])->unique()->values();
-            $averages = $ids->map(fn ($id) => $avg30ByStudent[$id]['average'] ?? null)->filter(fn ($v) => $v !== null);
+            $averages = $rows->flatMap(fn ($r) => collect($classStudentAverage[$r['id']] ?? [])->values());
             $active = $ids->filter(fn ($id) => ($activity[$id]['this'] ?? 0) > 0)->count();
 
             return [
@@ -131,6 +170,7 @@ class SchoolInsightsService
                 'students' => $ids->count(),
                 'participation' => $ids->count() ? (int) round($active / $ids->count() * 100) : null,
                 'average' => $averages->isNotEmpty() ? round($averages->avg(), 1) : null,
+                'average_students' => $averages->count(),
                 'overdue_missing' => $rows->sum('overdue_missing'),
             ];
         })->sortBy('area', SORT_NATURAL | SORT_FLAG_CASE)->values();
@@ -248,12 +288,13 @@ class SchoolInsightsService
                     ->whereNotNull('score')
                     ->where('max_score', '>', 0)
                     ->where('completed_at', '>=', $since)
-                    ->get(['student_id', 'score', 'max_score', 'completed_at', 'is_late'])
+                    ->get(['student_id', 'assessment_id', 'score', 'max_score', 'completed_at', 'is_late'])
             );
         }
 
         return $rows->map(fn ($r) => (object) [
             'student_id' => (int) $r->student_id,
+            'assessment_id' => (int) $r->assessment_id,
             'pct' => ((float) $r->score / (float) $r->max_score) * 100,
             'at' => Carbon::parse($r->completed_at),
             'late' => (bool) $r->is_late,
@@ -294,6 +335,7 @@ class SchoolInsightsService
         $links = DB::table('assessment_groups as ag')
             ->join('assessments as a', 'a.id', '=', 'ag.assessment_id')
             ->whereIn('ag.group_id', $groupIds)
+            ->whereNull('ag.grading_omitted_at')
             ->where('a.status', 'published')
             ->whereNotNull('a.due_date')
             ->where('a.due_date', '<', $now)
@@ -385,6 +427,7 @@ class SchoolInsightsService
                 $join->on('gs.group_id', '=', 'ag.group_id')->on('gs.student_id', '=', 'sa.student_id');
             })
             ->whereIn('ag.group_id', $groupIds)
+            ->whereNull('ag.grading_omitted_at')
             ->where('sa.status', 'under_review')
             ->groupBy('ag.group_id')
             ->selectRaw('ag.group_id, COUNT(*) AS waiting, MIN(sa.completed_at) AS oldest')
