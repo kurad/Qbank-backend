@@ -632,6 +632,8 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
         Route::get('/', [TeacherGradebookController::class, 'index']);
         Route::get('/export', [TeacherGradebookController::class, 'export']);
         Route::get('/review-queue', [TeacherGradebookController::class, 'reviewQueue']);
+        Route::get('/review-board', [TeacherGradebookController::class, 'reviewBoard']);
+        Route::put('/assessments/{assessment}/groups/{group}/grading-omission', [TeacherGradebookController::class, 'setGradingOmission']);
         Route::get('/formative-review', [TeacherGradebookController::class, 'formativeReview']);
         Route::get('/assessments/{assessment}/questions/exclusions', [TeacherGradebookController::class, 'assessmentQuestions']);
         Route::put('/assessments/{assessment}/questions/{questionId}/exclusion', [TeacherGradebookController::class, 'setQuestionExclusion']);

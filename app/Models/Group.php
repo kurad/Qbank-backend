@@ -38,7 +38,7 @@ class Group extends Model
             'assessment_groups',
             'group_id',
             'assessment_id'
-        )->withPivot('audience', 'locked_at', 'unlocked_at');
+        )->withPivot('audience', 'locked_at', 'unlocked_at', 'grading_omitted_at', 'grading_omitted_by', 'grading_omitted_reason');
     }
     public function learningPeriods()
     {

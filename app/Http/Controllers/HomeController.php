@@ -53,8 +53,14 @@ class HomeController extends Controller
         $finishedStatuses = ['completed', 'graded'];
         $resolvedStatuses = ['completed', 'graded', 'under_review'];
 
+        // Work the teacher omitted from grading never counts toward averages,
+        // best score, subject performance or accuracy.
+        $omittedAssessmentIds = app(\App\Services\AssessmentGradingOmissionService::class)
+            ->omittedAssessmentIdsForStudent((int) $user->id);
+
         $finishedAssessments = $studentAssessments
             ->whereIn('status', $finishedStatuses)
+            ->reject(fn ($item) => in_array((int) $item->assessment_id, $omittedAssessmentIds, true))
             ->values();
 
         $resolvedAssessments = $studentAssessments
@@ -103,8 +109,9 @@ class HomeController extends Controller
         // intentionally excluded rather than counted as incorrect.
         $resolvedAnswerQuery = StudentAnswer::query()
             ->whereNotNull('is_correct')
-            ->whereHas('studentAssessment', function ($query) use ($user) {
+            ->whereHas('studentAssessment', function ($query) use ($user, $omittedAssessmentIds) {
                 $query->where('student_id', $user->id)
+                    ->when(!empty($omittedAssessmentIds), fn ($q) => $q->whereNotIn('assessment_id', $omittedAssessmentIds))
                     ->whereIn('status', ['completed', 'graded']);
             });
 

@@ -320,6 +320,7 @@ class TeacherGradebookService
                     'delivery_mode' => $assessment->delivery_mode,
                     'due_date' => $assessment->due_date ? (string) $assessment->due_date : null,
                     'max_score' => round($questionMax, 2),
+                    'grading_omitted' => !empty($group->pivot?->grading_omitted_at),
                     'attempts' => $attempts,
                 ];
             });
@@ -448,6 +449,7 @@ class TeacherGradebookService
                     : null;
 
                 $assessmentScores[$column['key']] = [
+                    'omitted' => !empty($column['grading_omitted']),
                     'status' => $attempt->status,
                     'score' => $attempt->score === null ? null : round((float) $attempt->score, 2),
                     'max_score' => round($maxScore, 2),
@@ -456,7 +458,7 @@ class TeacherGradebookService
                     'is_late' => (bool) $attempt->is_late,
                 ];
 
-                if ($percentage !== null && in_array($attempt->status, ['graded', 'completed'], true)) {
+                if ($percentage !== null && empty($column['grading_omitted']) && in_array($attempt->status, ['graded', 'completed'], true)) {
                     $assessmentPercentages->push($percentage);
                 }
             }
@@ -563,6 +565,9 @@ class TeacherGradebookService
             $attemptQuery->whereDate('completed_at', '<=', $filters['to']);
         }
 
+        $omittedIds = app(\App\Services\AssessmentGradingOmissionService::class)
+            ->omittedAssessmentIdsForGroups($groupIds);
+
         $attempts = $attemptQuery
             ->with([
                 'assessment:id,title,type,purpose,creator_id,due_date,delivery_mode,status,learning_period_id',
@@ -579,7 +584,7 @@ class TeacherGradebookService
             ->orderByDesc('completed_at')
             ->orderByDesc('assigned_at')
             ->get()
-            ->map(function (StudentAssessment $attempt) {
+            ->map(function (StudentAssessment $attempt) use ($omittedIds) {
                 $excludedQuestionIds = app(\App\Services\AssessmentQuestionExclusionService::class)
                     ->excludedIds((int) $attempt->assessment_id);
                 $fallbackMax = $attempt->assessment?->assessmentQuestions
@@ -604,6 +609,7 @@ class TeacherGradebookService
                     'is_formative' => $attempt->assessment?->type === 'formative',
                     'delivery_mode' => $attempt->assessment?->delivery_mode,
                     'status' => $attempt->status,
+                    'grading_omitted' => in_array((int) $attempt->assessment_id, $omittedIds, true),
                     'score' => $attempt->score === null ? null : round((float) $attempt->score, 2),
                     'max_score' => round($maxScore, 2),
                     'percentage' => $attempt->status === 'under_review' ? null : $percentage,
@@ -656,6 +662,7 @@ class TeacherGradebookService
             ->values();
 
         $assessmentPercentages = $attempts
+            ->reject(fn ($row) => !empty($row['grading_omitted']))
             ->pluck('percentage')
             ->filter(fn ($value) => $value !== null);
 
@@ -675,6 +682,7 @@ class TeacherGradebookService
             'summary' => [
                 'assessment_average' => $this->average($assessmentPercentages),
                 'assessments_completed' => $attempts
+                    ->reject(fn ($row) => !empty($row['grading_omitted']))
                     ->filter(fn ($row) => in_array($row['status'], ['graded', 'completed'], true))
                     ->count(),
                 'check_average' => $this->average($checks->pluck('score')),
@@ -724,6 +732,13 @@ class TeacherGradebookService
                     $q->whereDate('completed_at', '<=', $filters['to']);
                 }
             });
+
+        // Work the teacher chose to omit is no longer waiting for a mark.
+        $omittedAssessmentIds = app(\App\Services\AssessmentGradingOmissionService::class)
+            ->omittedAssessmentIdsForGroups($groupIds);
+        if (!empty($omittedAssessmentIds)) {
+            $query->whereHas('studentAssessment', fn ($q) => $q->whereNotIn('assessment_id', $omittedAssessmentIds));
+        }
 
         // Excluded responses should not be presented as work still requiring a mark.
         $excludedPairs = DB::table('assessment_question_exclusions')
@@ -1257,6 +1272,9 @@ class TeacherGradebookService
 
             $scores = collect();
             foreach ($periodAssessments as $column) {
+                if (!empty($column['grading_omitted'])) {
+                    continue;
+                }
                 foreach ($column['attempts'] as $attempt) {
                     if (!$attempt || !in_array($attempt->status, ['completed', 'graded'], true)) {
                         continue;
@@ -1287,6 +1305,149 @@ class TeacherGradebookService
                 'check_average' => $this->average($periodChecks->pluck('score')->filter(fn ($value) => $value !== null)),
             ];
         })->values();
+    }
+
+    /**
+     * Assessments with submitted work, one row per class, split into those
+     * waiting for review or marking, those finished, and those the teacher
+     * chose to omit. Omitted work never counts toward grades.
+     */
+    public function reviewBoard(User $teacher, array $filters = []): array
+    {
+        $this->ensureTeacherOrAdmin($teacher);
+
+        $groups = $this->accessibleGroups($teacher, $filters);
+        $groupIds = $groups->pluck('id')->all();
+
+        if (empty($groupIds)) {
+            return ['rows' => [], 'counts' => ['awaiting' => 0, 'reviewed' => 0, 'omitted' => 0]];
+        }
+
+        $studentsByGroup = $groups->mapWithKeys(fn (Group $group) => [
+            $group->id => $group->students->pluck('id')->map(fn ($id) => (int) $id)->all(),
+        ]);
+
+        $query = Assessment::query()
+            ->whereHas('groups', fn ($q) => $q->whereIn('groups.id', $groupIds))
+            ->with([
+                'groups' => fn ($q) => $q
+                    ->whereIn('groups.id', $groupIds)
+                    ->select('groups.id', 'group_name'),
+                'studentAssessments' => fn ($q) => $q
+                    ->whereIn('status', ['completed', 'graded', 'under_review'])
+                    ->select('id', 'student_id', 'assessment_id', 'status', 'completed_at'),
+                'studentAssessments.studentAnswers:id,student_assessment_id,question_id,points_earned',
+            ])
+            ->orderByDesc('created_at');
+
+        if (!empty($filters['assessment_type'])) {
+            $query->where('type', $filters['assessment_type']);
+        }
+
+        if (!empty($filters['learning_period_id'])) {
+            $query->where('learning_period_id', (int) $filters['learning_period_id']);
+        }
+
+        $rows = collect();
+
+        foreach ($query->get() as $assessment) {
+            $excluded = app(\App\Services\AssessmentQuestionExclusionService::class)
+                ->excludedIds((int) $assessment->id);
+
+            foreach ($assessment->groups as $group) {
+                $memberIds = $studentsByGroup->get($group->id, []);
+                $attempts = $assessment->studentAssessments
+                    ->filter(fn ($attempt) => in_array((int) $attempt->student_id, $memberIds, true));
+
+                $awaiting = $attempts->filter(function ($attempt) use ($excluded) {
+                    if ($attempt->status === 'under_review') {
+                        return true;
+                    }
+
+                    return $attempt->studentAnswers->contains(
+                        fn ($answer) => $answer->points_earned === null
+                            && !in_array((int) $answer->question_id, $excluded, true)
+                    );
+                });
+
+                $omitted = !empty($group->pivot?->grading_omitted_at);
+
+                if ($attempts->isEmpty() && !$omitted) {
+                    continue;
+                }
+
+                $state = $omitted ? 'omitted' : ($awaiting->isNotEmpty() ? 'awaiting' : 'reviewed');
+
+                $rows->push([
+                    'key' => $assessment->id . '-' . $group->id,
+                    'assessment_id' => $assessment->id,
+                    'group_id' => $group->id,
+                    'group_name' => $group->group_name,
+                    'title' => $assessment->title,
+                    'type' => $assessment->type,
+                    'delivery_mode' => $assessment->delivery_mode,
+                    'learning_period_id' => $assessment->learning_period_id,
+                    'due_date' => $assessment->due_date ? (string) $assessment->due_date : null,
+                    'state' => $state,
+                    'class_size' => count($memberIds),
+                    'submitted_count' => $attempts->count(),
+                    'awaiting_count' => $awaiting->count(),
+                    'marked_count' => $attempts->count() - $awaiting->count(),
+                    'last_submitted_at' => optional($attempts->max('completed_at'))->toDateTimeString(),
+                    'omitted_at' => $omitted ? (string) $group->pivot->grading_omitted_at : null,
+                    'omitted_reason' => $omitted ? $group->pivot->grading_omitted_reason : null,
+                ]);
+            }
+        }
+
+        // Oldest waiting work first, so nothing is left behind.
+        $sorted = $rows
+            ->sort(fn ($a, $b) => strcmp((string) $a['last_submitted_at'], (string) $b['last_submitted_at']))
+            ->values();
+
+        return [
+            'rows' => $sorted->all(),
+            'counts' => [
+                'awaiting' => $rows->where('state', 'awaiting')->count(),
+                'reviewed' => $rows->where('state', 'reviewed')->count(),
+                'omitted' => $rows->where('state', 'omitted')->count(),
+            ],
+        ];
+    }
+
+    /** Omit (or restore) an assessment's grading for one class. */
+    public function setGradingOmission(
+        User $teacher,
+        Assessment $assessment,
+        int $groupId,
+        bool $omit,
+        ?string $reason = null
+    ): array {
+        $this->ensureTeacherOrAdmin($teacher);
+
+        $accessible = $this->accessibleGroups($teacher, [], false)->pluck('id')->all();
+
+        abort_unless(
+            in_array($groupId, array_map('intval', $accessible), true)
+                && $assessment->groups()->where('groups.id', $groupId)->exists(),
+            403,
+            'You cannot change grading for this class.'
+        );
+
+        DB::table('assessment_groups')
+            ->where('assessment_id', $assessment->id)
+            ->where('group_id', $groupId)
+            ->update([
+                'grading_omitted_at' => $omit ? now() : null,
+                'grading_omitted_by' => $omit ? $teacher->id : null,
+                'grading_omitted_reason' => $omit ? ($reason !== null ? mb_substr(trim($reason), 0, 255) : null) : null,
+            ]);
+
+        return [
+            'assessment_id' => $assessment->id,
+            'group_id' => $groupId,
+            'omitted' => $omit,
+        ];
     }
 
     protected function average(Collection $values): ?float

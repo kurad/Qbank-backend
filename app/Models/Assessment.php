@@ -120,7 +120,7 @@ class Assessment extends Model
             'assessment_groups',
             'assessment_id',
             'group_id'
-        )->withPivot('audience', 'locked_at', 'unlocked_at');
+        )->withPivot('audience', 'locked_at', 'unlocked_at', 'grading_omitted_at', 'grading_omitted_by', 'grading_omitted_reason');
     }
 
     /**

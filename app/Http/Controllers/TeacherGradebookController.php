@@ -37,6 +37,37 @@ class TeacherGradebookController extends Controller
     }
 
 
+    public function reviewBoard(Request $request)
+    {
+        return response()->json([
+            'data' => $this->gradebook->reviewBoard(
+                $request->user(),
+                $this->filters($request)
+            ),
+        ]);
+    }
+
+    public function setGradingOmission(
+        Request $request,
+        \App\Models\Assessment $assessment,
+        int $group
+    ) {
+        $data = $request->validate([
+            'omit' => ['required', 'boolean'],
+            'reason' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        return response()->json([
+            'data' => $this->gradebook->setGradingOmission(
+                $request->user(),
+                $assessment,
+                $group,
+                (bool) $data['omit'],
+                $data['reason'] ?? null
+            ),
+        ]);
+    }
+
     public function formativeReview(Request $request)
     {
         return response()->json([
