@@ -612,6 +612,13 @@ class TutorController extends Controller
 
         $this->ensureActiveSession($tutorSession);
 
+        // Revision sessions have no learning checks; practice replaces them.
+        abort_if(
+            ($tutorSession->session_mode ?? 'learning') === 'revision',
+            422,
+            'Revision does not use learning checks. Use the practice exercises instead.'
+        );
+
         // A checkpoint must never trigger material discovery or skip goals.
         // Only the objective introduction flow prepares and verifies sources.
         $currentObjective = $this->sessionsService->currentObjective(
@@ -736,6 +743,12 @@ class TutorController extends Controller
 
             'Checkpoint information is missing.'
 
+        );
+
+        abort_if(
+            !empty($checkpoint['practice']),
+            422,
+            'Answer revision exercises from the revision practice screen.'
         );
 
         $type =
@@ -1537,6 +1550,131 @@ class TutorController extends Controller
                 'checkpoint' => $this->checkpoints->publicCheckpoint($message),
                 'pending_checkpoint' => $this->checkpoints->publicCheckpoint($message),
                 'outstanding_checks' => $this->checkpoints->outstandingCount($tutorSession),
+                'session' => $this->sessionsService->freshSession($tutorSession),
+            ],
+        ]);
+    }
+
+    /** Offer one revision exercise for the current learning goal. */
+    public function revisionPractice(
+        Request $request,
+        TutorSession $tutorSession
+    ) {
+        $this->authorizeStudentSession($request, $tutorSession);
+        $this->ensureActiveSession($tutorSession);
+
+        $message = app(\App\Services\RevisionTutorService::class)->practice($tutorSession);
+
+        $public = $this->checkpoints->publicCheckpoint($message);
+
+        return response()->json([
+            'data' => [
+                'session_id' => $tutorSession->id,
+                'checkpoint' => $public,
+                'pending_checkpoint' => $public,
+                'session' => $this->sessionsService->freshSession($tutorSession),
+            ],
+        ]);
+    }
+
+    /** Mark a revision exercise. Never changes mastery or blocks progress. */
+    public function revisionAnswer(
+        Request $request,
+        TutorSession $tutorSession,
+        TutorMessage $checkpointMessage
+    ) {
+        $this->authorizeStudentSession($request, $tutorSession);
+        $this->ensureActiveSession($tutorSession);
+
+        abort_unless(
+            (int) $checkpointMessage->tutor_session_id === (int) $tutorSession->id
+                && $checkpointMessage->role === 'assistant'
+                && $checkpointMessage->message_type === 'checkpoint',
+            404
+        );
+
+        $checkpoint = $checkpointMessage->metadata['checkpoint'] ?? null;
+        abort_unless(is_array($checkpoint), 422, 'Exercise information is missing.');
+
+        if (($checkpoint['type'] ?? null) === 'matching') {
+            $data = $request->validate([
+                'answer' => ['required', 'array', 'min:1'],
+                'answer.*' => ['required', 'string', 'max:200'],
+            ]);
+        } else {
+            $data = $request->validate([
+                'answer' => ['required', 'string', 'max:8000'],
+            ]);
+        }
+
+        $result = app(\App\Services\RevisionTutorService::class)->answer(
+            $tutorSession,
+            $checkpointMessage,
+            $data['answer'],
+            (int) $request->user()->id
+        );
+
+        $objective = $result['objective'];
+
+        return response()->json([
+            'data' => [
+                'session_id' => $tutorSession->id,
+                'checkpoint' => $this->checkpoints->publicCheckpoint($result['checkpoint_message']),
+                'student_message' => $this->publicMessage($result['student_message']),
+                'assistant_message' => $this->publicMessage($result['feedback_message']),
+                'pending_checkpoint' => null,
+                'revision' => [
+                    'correct' => $result['correct'],
+                    'objective_id' => $objective->id,
+                    'state' => $objective->revision_state,
+                    'attempts' => (int) $objective->revision_attempts,
+                    'correct_count' => (int) $objective->revision_correct,
+                    'struggling' => \App\Services\RevisionTutorService::isStruggling(
+                        (int) $objective->revision_attempts,
+                        (int) $objective->revision_correct
+                    ),
+                ],
+                'session' => $this->sessionsService->freshSession($tutorSession),
+            ],
+        ]);
+    }
+
+    /** Move on to the next learning goal. Always allowed in revision. */
+    public function revisionAdvance(
+        Request $request,
+        TutorSession $tutorSession
+    ) {
+        $this->authorizeStudentSession($request, $tutorSession);
+        $this->ensureActiveSession($tutorSession);
+
+        $revision = app(\App\Services\RevisionTutorService::class);
+        $revision->ensureRevision($tutorSession);
+
+        $next = $revision->advance($tutorSession);
+
+        if ($next) {
+            // Same introduction flow the learning mode uses for a new goal.
+            return $this->nextObjective($request, $tutorSession->fresh());
+        }
+
+        $message = $revision->finish($tutorSession);
+
+        return response()->json([
+            'data' => [
+                'session_id' => $tutorSession->id,
+                'answer' => $message->content,
+                'assistant_message' => $this->publicMessage($message),
+                'progress' => [
+                    'objective_completed' => true,
+                    'objective_resolved' => true,
+                    'session_completed' => true,
+                    'learning_state' => 'completed',
+                    'checkpoint_ready' => false,
+                    'current_objective' => null,
+                    'next_objective' => null,
+                ],
+                'revision_summary' => $revision->summary($tutorSession->fresh()),
+                'pending_checkpoint' => null,
                 'session' => $this->sessionsService->freshSession($tutorSession),
             ],
         ]);

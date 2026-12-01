@@ -134,6 +134,136 @@ class LearningSupportController extends Controller
      * open for a while, or a next objective that was started but never
      * introduced. Lets a teacher follow up before the learner has to ask.
      */
+    /**
+     * What revision sessions show: how secure each learning goal is, which
+     * mistakes keep appearing, and who is struggling. Revision evidence is
+     * kept apart from mastery, so nothing here changes a student's grade.
+     */
+    public function teacherRevisionEvidence(Request $request)
+    {
+        $teacher = $this->teacher($request);
+
+        $periodIds = LearningPeriod::query()
+            ->when(
+                $teacher->role !== 'admin',
+                fn ($query) => $query->where('created_by', $teacher->id)
+            )
+            ->when($request->query('group_id'), fn ($query, $groupId) => $query->where('group_id', (int) $groupId))
+            ->when($request->query('learning_period_id'), fn ($query, $id) => $query->whereKey((int) $id))
+            ->pluck('id');
+
+        $sessions = TutorSession::query()
+            ->whereIn('learning_period_id', $periodIds)
+            ->where('session_mode', 'revision')
+            ->with([
+                'student:id,name',
+                'topic:id,topic_name',
+                'learningPeriod:id,title,group_id',
+                'learningPeriod.group:id,group_name',
+                'objectives.learningObjective:id,code,objective',
+            ])
+            ->orderByDesc('last_activity_at')
+            ->get();
+
+        $summary = ['sessions' => $sessions->count(), 'students' => $sessions->pluck('student_id')->unique()->count(),
+            'secure' => 0, 'practised' => 0, 'covered' => 0, 'struggling' => 0];
+        $students = [];
+        $struggling = [];
+        $misconceptions = [];
+
+        foreach ($sessions as $session) {
+            $counts = ['secure' => 0, 'practised' => 0, 'covered' => 0];
+            $objectives = $session->objectives->sortBy('objective_order');
+
+            foreach ($objectives as $objective) {
+                $attempts = (int) $objective->revision_attempts;
+                $correct = (int) $objective->revision_correct;
+                $state = $objective->revision_state
+                    ?: \App\Services\RevisionTutorService::stateFor($attempts, $correct);
+
+                // A goal that was never reached is not "covered" either.
+                $reached = $attempts > 0
+                    || in_array(strtolower((string) $objective->status), ['completed', 'in_progress'], true);
+
+                if (!$reached) {
+                    continue;
+                }
+
+                $counts[$state] = ($counts[$state] ?? 0) + 1;
+                $summary[$state] = ($summary[$state] ?? 0) + 1;
+
+                if (\App\Services\RevisionTutorService::isStruggling($attempts, $correct)) {
+                    $summary['struggling']++;
+                    $struggling[] = [
+                        'session_id' => $session->id,
+                        'student' => $session->student?->name,
+                        'topic' => $session->topic?->topic_name,
+                        'class' => $session->learningPeriod?->group?->group_name,
+                        'objective_code' => $objective->learningObjective?->code,
+                        'objective' => $objective->learningObjective?->objective,
+                        'attempts' => $attempts,
+                        'correct' => $correct,
+                        'misconceptions' => collect($objective->revision_misconceptions ?? [])->pluck('text')->take(3)->values()->all(),
+                    ];
+                }
+
+                foreach ($objective->revision_misconceptions ?? [] as $row) {
+                    $text = trim((string) ($row['text'] ?? ''));
+                    if ($text === '') {
+                        continue;
+                    }
+                    $key = $objective->learning_objective_id . '|' . mb_strtolower($text);
+                    $misconceptions[$key] ??= [
+                        'text' => $text,
+                        'objective_code' => $objective->learningObjective?->code,
+                        'objective' => $objective->learningObjective?->objective,
+                        'topic' => $session->topic?->topic_name,
+                        'student_ids' => [],
+                        'occurrences' => 0,
+                    ];
+                    $misconceptions[$key]['student_ids'][$session->student_id] = true;
+                    $misconceptions[$key]['occurrences'] += (int) ($row['count'] ?? 1);
+                }
+            }
+
+            $students[] = [
+                'session_id' => $session->id,
+                'student_id' => $session->student_id,
+                'student' => $session->student?->name,
+                'topic' => $session->topic?->topic_name,
+                'class' => $session->learningPeriod?->group?->group_name,
+                'period' => $session->learningPeriod?->title,
+                'status' => $session->status,
+                'total_goals' => $objectives->count(),
+                'secure' => $counts['secure'],
+                'practised' => $counts['practised'],
+                'covered' => $counts['covered'],
+                'last_activity_at' => optional($session->last_activity_at)->toDateTimeString(),
+            ];
+        }
+
+        $misconceptionRows = collect($misconceptions)
+            ->map(fn ($row) => [
+                'text' => $row['text'],
+                'objective_code' => $row['objective_code'],
+                'objective' => $row['objective'],
+                'topic' => $row['topic'],
+                'students' => count($row['student_ids']),
+                'occurrences' => $row['occurrences'],
+            ])
+            ->sortByDesc(fn ($row) => [$row['students'], $row['occurrences']])
+            ->take(15)
+            ->values()
+            ->all();
+
+        return response()->json(['data' => [
+            'summary' => $summary,
+            'misconceptions' => $misconceptionRows,
+            'struggling' => array_slice($struggling, 0, 30),
+            'students' => $students,
+        ]]);
+    }
+
     public function teacherStalledLearners(Request $request)
     {
         $teacher = $this->teacher($request);
@@ -150,6 +280,8 @@ class LearningSupportController extends Controller
         $sessions = TutorSession::query()
             ->whereIn('learning_period_id', $periodIds)
             ->where('status', 'active')
+            // Revision has no checks, so there is nothing to be held up on.
+            ->where(fn ($q) => $q->whereNull('session_mode')->orWhere('session_mode', '!=', 'revision'))
             ->with([
                 'student:id,name',
                 'topic:id,topic_name',

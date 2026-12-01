@@ -26,6 +26,10 @@ class TutorSessionObjective extends Model
         'supporting_source_ids',
         'supporting_source_started_at',
         'supporting_source_mastered_at',
+        'revision_state',
+        'revision_attempts',
+        'revision_correct',
+        'revision_misconceptions',
     ];
 
     protected $casts = [
@@ -35,6 +39,9 @@ class TutorSessionObjective extends Model
         'started_at' => 'datetime',
         'completed_at' => 'datetime',
         'supporting_source_ids' => 'array',
+        'revision_attempts' => 'integer',
+        'revision_correct' => 'integer',
+        'revision_misconceptions' => 'array',
         'supporting_source_started_at' => 'datetime',
         'supporting_source_mastered_at' => 'datetime',
     ];

@@ -55,6 +55,14 @@ class TutorSessionService
             ? $requestedMode
             : 'learning';
 
+        // The teacher decides per learning period whether students learn
+        // (with required checks) or revise (practice only, no gates). The
+        // server enforces it; a client cannot choose its own mode.
+        if (($resolved['learningPeriod']->tutor_mode ?? 'learn') === 'revise'
+            && $sessionMode !== 'remediation') {
+            $sessionMode = 'revision';
+        }
+
         $targetObjectiveId = $sessionMode === 'remediation'
             ? (int) ($data['learning_objective_id'] ?? 0)
             : 0;
@@ -94,7 +102,7 @@ class TutorSessionService
             ->where('topic_id', $resolved['topic']->id)
             ->first();
 
-        if ($topicState?->mastery_status === 'mastered' && $sessionMode !== 'review') {
+        if ($topicState?->mastery_status === 'mastered' && !in_array($sessionMode, ['review', 'revision'], true)) {
             throw ValidationException::withMessages([
                 'topic_id' => 'This topic is already mastered for the current learning period.',
             ]);
@@ -732,6 +740,10 @@ class TutorSessionService
         abort_unless((int) $session->student_id === (int) $student->id, 403);
 
         if ($session->status !== 'completed') {
+            return $this->freshSession($session);
+        }
+        // Revision never records mastery or marks a topic covered.
+        if (($session->session_mode ?? 'learning') === 'revision') {
             return $this->freshSession($session);
         }
         // Never synchronize a prematurely completed gap session as mastered.

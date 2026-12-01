@@ -129,6 +129,73 @@ class TutorCheckpointService
     }
 
     /**
+     * A revision exercise: the same question types and evaluation as a
+     * learning check, but never gated, never counted toward mastery.
+     */
+    public function generatePractice(TutorSession $session): TutorMessage
+    {
+        $this->ensureActive($session);
+
+        $objective = $this->sessions->currentObjective($session);
+
+        if (!$objective) {
+            throw ValidationException::withMessages([
+                'session' => 'There is no learning goal to practise right now.',
+            ]);
+        }
+
+        $pending = $this->pendingCheckpoint($session, $objective);
+
+        if ($pending) {
+            return $pending;
+        }
+
+        $plan = $this->ai->planCheckpoint($session);
+
+        $knowledge = $this->ai->teachingContext(
+            $session,
+            $objective->learningObjective?->objective ?? '',
+            4
+        );
+
+        $checkpoint = $this->ai->generateCheckpoint($session, $plan, $knowledge);
+        $checkpoint['source'] = 'ai_generated';
+
+        $message = $session->messages()->create([
+            'role' => 'assistant',
+            'message_type' => 'checkpoint',
+            'content' => $checkpoint['question'],
+            'metadata' => [
+                'checkpoint' => [
+                    ...$checkpoint,
+                    'practice' => true,
+                    'status' => 'pending',
+                    'generated_at' => now()->toISOString(),
+                ],
+            ],
+        ]);
+
+        $session->update(['last_activity_at' => now()]);
+
+        return $message;
+    }
+
+    /** Evaluate a revision answer with the same marking as a check. */
+    public function evaluatePractice(
+        TutorSession $session,
+        array $checkpoint,
+        mixed $studentAnswer,
+        array $attachments = []
+    ): array {
+        return $this->evaluateCheckpoint($session, $checkpoint, $studentAnswer, $attachments);
+    }
+
+    public function practiceAnswerText(array $checkpoint, mixed $answer): string
+    {
+        return $this->answerAsText($checkpoint, $answer);
+    }
+
+    /**
      * Return the currently unanswered checkpoint for the current objective.
      */
     public function pendingCheckpoint(
@@ -1583,6 +1650,7 @@ class TutorCheckpointService
                 $checkpoint['bank_question_id'] ?? null,
             'status' =>
                 $checkpoint['status'] ?? 'pending',
+            'practice' => !empty($checkpoint['practice']),
             'created_at' => $message->created_at,
             'skipped_at' => $checkpoint['skipped_at'] ?? null,
             'attempt_count' => (int) ($checkpoint['attempt_count'] ?? 0),

@@ -197,6 +197,7 @@ class LearningPeriodController extends Controller
                 'string',
             ],
             'require_formative_assessment' => ['sometimes', 'boolean'],
+            'tutor_mode' => ['sometimes', 'in:learn,revise'],
             'start_date' => [
                 'required',
                 'date',
@@ -228,7 +229,8 @@ class LearningPeriodController extends Controller
             'start_date' => $data['start_date'],
             'end_date' => $data['end_date'],
             'status' => 'draft',
-            'require_formative_assessment' => $data['require_formative_assessment'] ?? true,
+            'require_formative_assessment' => ($data['tutor_mode'] ?? 'learn') === 'revise' ? false : ($data['require_formative_assessment'] ?? true),
+            'tutor_mode' => $data['tutor_mode'] ?? 'learn',
             'created_by' => $request->user()->id,
         ]);
 
@@ -274,6 +276,7 @@ class LearningPeriodController extends Controller
                 'string',
             ],
             'require_formative_assessment' => ['sometimes', 'boolean'],
+            'tutor_mode' => ['sometimes', 'in:learn,revise'],
             'start_date' => [
                 'required',
                 'date',
@@ -389,7 +392,8 @@ class LearningPeriodController extends Controller
                     'start_date' => $data['start_date'],
                     'end_date' => $data['end_date'],
                     'status' => $publish ? 'published' : 'draft',
-                    'require_formative_assessment' => $data['require_formative_assessment'] ?? true,
+                    'require_formative_assessment' => ($data['tutor_mode'] ?? 'learn') === 'revise' ? false : ($data['require_formative_assessment'] ?? true),
+            'tutor_mode' => $data['tutor_mode'] ?? 'learn',
                     'created_by' => $request->user()->id,
                     'published_at' => $publish ? now() : null,
                 ]);
@@ -477,6 +481,7 @@ class LearningPeriodController extends Controller
                 'string',
             ],
             'require_formative_assessment' => ['sometimes', 'boolean'],
+            'tutor_mode' => ['sometimes', 'in:learn,revise'],
             'start_date' => [
                 'sometimes',
                 'required',
@@ -541,6 +546,12 @@ class LearningPeriodController extends Controller
                 422,
                 'The end date must be on or after the start date.'
             );
+        }
+
+        // Revision periods never require a formative assessment: revision
+        // does not mark topics as covered, so that step could never unlock.
+        if (($data['tutor_mode'] ?? $learningPeriod->tutor_mode ?? 'learn') === 'revise') {
+            $data['require_formative_assessment'] = false;
         }
 
         $learningPeriod->update($data);

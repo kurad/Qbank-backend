@@ -28,7 +28,7 @@ class StudentTopicLearningService
 
     public function markStarted(User $student, TutorSession $session): StudentTopicLearningState
     {
-        if (($session->session_mode ?? 'learning') === 'review') {
+        if (in_array(($session->session_mode ?? 'learning'), ['review', 'revision'], true)) {
             return $this->stateFor($student, (int) $session->learning_period_id, (int) $session->topic_id);
         }
 
@@ -50,7 +50,7 @@ class StudentTopicLearningService
 
     public function recordEvaluation(User $student, TutorSession $session, int $score): StudentTopicLearningState
     {
-        if (($session->session_mode ?? 'learning') === 'review') {
+        if (in_array(($session->session_mode ?? 'learning'), ['review', 'revision'], true)) {
             return $this->stateFor($student, (int) $session->learning_period_id, (int) $session->topic_id);
         }
 
@@ -70,7 +70,7 @@ class StudentTopicLearningService
 
     public function markMastered(User $student, TutorSession $session): StudentTopicLearningState
     {
-        if (($session->session_mode ?? 'learning') === 'review') {
+        if (in_array(($session->session_mode ?? 'learning'), ['review', 'revision'], true)) {
             return $this->stateFor($student, (int) $session->learning_period_id, (int) $session->topic_id);
         }
 
@@ -91,7 +91,7 @@ class StudentTopicLearningService
         TutorSession $session,
         ?string $reason = null
     ): StudentTopicLearningState {
-        if (($session->session_mode ?? 'learning') === 'review') {
+        if (in_array(($session->session_mode ?? 'learning'), ['review', 'revision'], true)) {
             return $this->stateFor($student, (int) $session->learning_period_id, (int) $session->topic_id);
         }
 

@@ -234,7 +234,9 @@ PROMPT;
                     . '1) WELCOME: greet the learner naturally and name the topic. '
                     . '2) TOPIC OVERVIEW: in 2-4 student-friendly sentences, summarize what this topic is about, why it matters, and where it may be used. Stay strictly within approved material. '
                     . '3) WHAT YOU WILL LEARN: convert ALL supplied learning objectives into concise learner-facing outcomes. Prefer wording such as "By the end of this topic, you should be able to..." Do not copy curriculum wording such as "Student should be able to". Keep every outcome faithful to the approved objective. '
-                    . '4) HOW WE WILL LEARN: explain briefly that each objective will include explanation, examples, guided practice, opportunities to ask questions, and a formal Check Understanding only after enough teaching and practice. Make clear that quick questions during teaching are low-stakes practice, not the formal check. '
+                    . ($this->isRevisionSession($session)
+                        ? '4) HOW WE WILL REVISE: explain briefly that this is revision. Each learning goal has a clear explanation, examples and optional practice exercises with feedback. There are no formal checks and nothing blocks the learner; they move on with the Next concept button when ready. Practice exercises show what is already secure, so encourage them to try them. '
+                        : '4) HOW WE WILL LEARN: explain briefly that each objective will include explanation, examples, guided practice, opportunities to ask questions, and a formal Check Understanding only after enough teaching and practice. Make clear that quick questions during teaching are low-stakes practice, not the formal check. ')
                     . '5) LEARNER GUIDANCE: tell the learner they may ask for another explanation, a different example, a visual where appropriate, slower teaching, clarification, or more practice at any time. '
                     . '6) FIRST OBJECTIVE: clearly mark a new section such as "Objective 1 of N — ..." using a short learner-friendly objective title, then begin ONLY that current objective. '
                     . 'For Objective 1, do NOT default to a definition-first explanation. Use a suitable hook: activate prior knowledge, present a familiar scenario, contrast examples, ask for a prediction, show a tiny problem, or use another simple situation grounded in approved material. '
@@ -1901,7 +1903,7 @@ RESPONSE STYLE
 - Do not mention internal scores.
 - Do not say the student's response was "classified".
 - Do not force a question at the end.
-PROMPT;
+PROMPT . $this->revisionPolicy($session);
         $messages = [
             [
                 'role' =>
@@ -3700,6 +3702,61 @@ TEXT;
         return $text;
     }
 
+    protected function isRevisionSession(TutorSession $session): bool
+    {
+        return ($session->session_mode ?? 'learning') === 'revision';
+    }
+
+    /**
+     * Revision mode: explain, give examples, offer optional practice. Applied
+     * after every other instruction so it wins where they conflict.
+     */
+    protected function revisionPolicy(TutorSession $session): string
+    {
+        if (!$this->isRevisionSession($session)) {
+            return '';
+        }
+
+        $session->loadMissing('objectives');
+        $current = $session->objectives
+            ->sortBy('objective_order')
+            ->first(fn ($o) => strtolower((string) $o->status) === 'in_progress');
+
+        $attempts = (int) ($current?->revision_attempts ?? 0);
+        $correct = (int) ($current?->revision_correct ?? 0);
+        $misconceptions = collect($current?->revision_misconceptions ?? [])
+            ->pluck('text')
+            ->filter()
+            ->take(4)
+            ->implode('; ');
+
+        $evidence = $attempts > 0
+            ? "On this learning goal the learner has answered {$correct} of {$attempts} marked practice exercises correctly."
+            : 'The learner has not tried a marked practice exercise on this learning goal yet.';
+
+        if ($misconceptions !== '') {
+            $evidence .= " Mistakes seen so far: {$misconceptions}. Address these directly.";
+        }
+
+        $struggling = $attempts >= 2 && ($correct / $attempts) < 0.5
+            ? "\nThe learner is struggling with this goal. Do NOT repeat the same explanation. Use a simpler, different explanation, a new analogy or representation, and a small worked example, then invite one more practice exercise."
+            : '';
+
+        return <<<POLICY
+
+
+============================================================
+REVISION MODE (overrides any conflicting instruction above)
+============================================================
+This is revision, not a formal lesson. The learner is revising material they are expected to have met before.
+- Never mention, offer or require a formal check, "Check Understanding", a checkpoint, mastery, a score or a threshold. Nothing the learner does here blocks them.
+- Take the learner through the current learning goal clearly and efficiently: the key ideas, at least one worked example, common mistakes and, where relevant, how it is asked in exams. Do not stall waiting for answers.
+- You may ask a quick question in the chat, but do not treat the reply as marked evidence. For a marked exercise, tell the learner they can press "Practise this".
+- When you have covered the goal, tell the learner they can press "Next concept" whenever they are ready.
+- {$evidence}{$struggling}
+POLICY;
+    }
+
     protected function buildSystemPrompt(
         TutorSession $session,
         string $objectives,
@@ -3911,7 +3968,7 @@ IMPORTANT BEHAVIOUR
 - Ask a conversational question only when the answer has a clear teaching purpose.
 - When you ask one, use the student's next response to change the teaching depth, explanation, example, or scaffold.
 - Do not generate a formal checkpoint unless the application explicitly requests checkpoint generation.
-PROMPT;
+PROMPT . $this->revisionPolicy($session);
     }
     protected function recentConversation(
         TutorSession $session
