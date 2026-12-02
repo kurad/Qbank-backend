@@ -3,6 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\Assessment;
+use App\Models\GradeSubject;
+use App\Models\LearningObjective;
+use App\Models\Question;
+use App\Models\Unit;
 use App\Services\ModernAssessmentBuilderService;
 use Illuminate\Http\Request;
 
@@ -316,6 +320,85 @@ class ModernAssessmentBuilderController extends Controller
 
             'data' =>
                 $assessment,
+        ]);
+    }
+
+    /**
+     * The whole curriculum of one teaching area in a single request:
+     * units, each with its topics, each with its learning objectives.
+     *
+     * The scope picker used to fetch topics once per unit and objectives once
+     * per topic (dozens of requests) and could not show what a unit holds.
+     * Access matches the single-level endpoints: an admin of the school, or the
+     * teacher the teaching area is assigned to.
+     */
+    public function curriculumTree(Request $request)
+    {
+        $validated = $request->validate([
+            'grade_subject_id' => ['required', 'integer', 'exists:grade_subjects,id'],
+        ]);
+
+        $user = $request->user();
+        $gradeSubject = GradeSubject::findOrFail($validated['grade_subject_id']);
+
+        abort_unless($user->school_id && (int) $gradeSubject->school_id === (int) $user->school_id, 403, 'Unauthorized.');
+        abort_unless(
+            $user->role === 'admin'
+                || ($gradeSubject->teacher_id !== null && (int) $gradeSubject->teacher_id === (int) $user->id),
+            403,
+            'Unauthorized.'
+        );
+
+        $units = Unit::query()
+            ->where('grade_subject_id', $gradeSubject->id)
+            ->where('status', '!=', 'inactive')
+            ->with(['topics' => function ($query) {
+                $query->where('status', 'active')
+                    ->where(function ($q) {
+                        $q->where('topic_name', '!=', 'Imported Questions')
+                            ->orWhereNotNull('created_by');
+                    })
+                    ->withCount(['questions' => fn ($q) => $q->whereNull('parent_question_id')])
+                    ->with(['learningObjectives' => fn ($q) => $q
+                        ->where('status', '!=', 'archived')
+                        ->orderBy('order')->orderBy('id')])
+                    ->orderBy('order')->orderBy('id');
+            }])
+            ->orderBy('order')->orderBy('id')
+            ->get();
+
+        // Questions per objective, counting a multi-part question once for every
+        // objective any of its parts covers.
+        $objectiveIds = $units->flatMap(fn ($u) => $u->topics->flatMap(fn ($t) => $t->learningObjectives->pluck('id')))->all();
+        $perObjective = [];
+        if ($objectiveIds) {
+            $rows = Question::query()
+                ->whereIn('learning_objective_id', $objectiveIds)
+                ->get(['id', 'parent_question_id', 'learning_objective_id']);
+            foreach ($rows as $row) {
+                $top = $row->parent_question_id ?: $row->id;
+                $perObjective[$row->learning_objective_id][$top] = true;
+            }
+        }
+
+        return response()->json([
+            'data' => $units->map(fn ($unit) => [
+                'id' => $unit->id,
+                'name' => $unit->name,
+                'description' => $unit->description,
+                'topics' => $unit->topics->map(fn ($topic) => [
+                    'id' => $topic->id,
+                    'name' => $topic->topic_name,
+                    'description' => $topic->description ?? null,
+                    'question_count' => (int) $topic->questions_count,
+                    'objectives' => $topic->learningObjectives->map(fn (LearningObjective $o) => [
+                        'id' => $o->id,
+                        'code' => $o->code,
+                        'objective' => $o->objective,
+                        'question_count' => isset($perObjective[$o->id]) ? count($perObjective[$o->id]) : 0,
+                    ])->values(),
+                ])->values(),
+            ])->values(),
         ]);
     }
 

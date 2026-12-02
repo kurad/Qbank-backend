@@ -998,9 +998,13 @@ class AssessmentController extends Controller
                 $selected = $group->pivot->audience === 'selected';
                 $recipients = $selected ? $mine->count() : $memberIds->count();
 
+                $submitted = $mine->whereIn('status', $done);
+
                 return [
                     'group_id' => $group->id,
                     'name' => $group->group_name,
+                    'submitted' => $submitted->count(),
+                    'awaiting_marking' => $mine->where('status', 'under_review')->count(),
                     'audience' => $group->pivot->audience ?? 'all',
                     'recipients' => $recipients,
                     'not_submitted' => max(0, $recipients - $mine->whereIn('status', $done)->count()),
@@ -1628,6 +1632,121 @@ class AssessmentController extends Controller
             'message' => 'Assessment settings updated successfully.',
             'assessment' => $assessment->fresh(),
         ]);
+    }
+
+    /**
+     * Duplicate an assessment into a new DRAFT owned by the same teacher.
+     *
+     * Copied: title (marked "copy"), type, delivery and timing settings,
+     * instructions, topics/units/objectives, the question list with its order,
+     * and sections. NOT copied: classes it was given to, student attempts,
+     * results, grading omissions, question exclusions, and the learning period.
+     *
+     * The draft is edited like any new draft (add, remove, replace and reorder
+     * questions) and assigned to any class when published, so the original and
+     * everything already marked on it stay untouched.
+     */
+    public function duplicate(Request $request, $id)
+    {
+        $source = Assessment::with(['topics:id', 'units:id', 'learningObjectives:id'])->findOrFail($id);
+
+        abort_unless((int) $source->creator_id === (int) Auth::id(), 403,
+            'Only the assessment creator can duplicate it.');
+        abort_if($source->is_system_generated || $source->purpose !== null, 422,
+            'System-generated assessments cannot be duplicated.');
+
+        $now = now();
+
+        $copy = DB::transaction(function () use ($source, $now) {
+            $title = trim($source->title);
+            $title = mb_substr(preg_match('/\(copy( \d+)?\)$/i', $title) ? $title : $title . ' (copy)', 0, 255);
+
+            // An online due date that has already passed is no use on a new draft.
+            $due = $source->due_date;
+            if ($source->delivery_mode === 'online' && $due && \Illuminate\Support\Carbon::parse($due)->isPast()) {
+                $due = null;
+            }
+
+            $copy = Assessment::create([
+                'type' => $source->type,
+                'title' => $title,
+                'creator_id' => Auth::id(),
+                'learning_period_id' => null,
+                'is_system_generated' => false,
+                'is_mandatory' => $source->is_mandatory,
+                'purpose' => null,
+                'question_count' => 0,
+                'delivery_mode' => $source->delivery_mode,
+                'due_date' => $due,
+                'auto_lock' => $source->auto_lock,
+                'auto_lock_grace_hours' => $source->auto_lock_grace_hours,
+                'shuffle_questions' => $source->shuffle_questions,
+                'shuffle_options' => $source->shuffle_options,
+                'is_timed' => $source->is_timed,
+                'time_limit' => $source->time_limit,
+                'instructions' => $source->instructions,
+                'question_blueprint' => $source->question_blueprint,
+                'status' => 'draft',
+            ]);
+
+            $copy->topics()->sync($source->topics->pluck('id'));
+            $copy->units()->sync($source->units->pluck('id'));
+            $copy->learningObjectives()->sync($source->learningObjectives->pluck('id'));
+
+            $questionIds = [];
+            foreach ($source->questions()->get() as $row) {
+                AssessmentQuestion::create([
+                    'assessment_id' => $copy->id,
+                    'question_id' => $row->question_id,
+                    'order' => $row->order,
+                ]);
+                $questionIds[] = (int) $row->question_id;
+
+                QuestionUsage::create([
+                    'question_id' => $row->question_id,
+                    'assessment_id' => $copy->id,
+                    'used_at' => $now,
+                ]);
+            }
+
+            // Sections keep their instructions and the questions placed in them.
+            $inPaper = array_flip($questionIds);
+            foreach ($source->sections()->get() as $section) {
+                $newSection = AssessmentSection::create([
+                    'assessment_id' => $copy->id,
+                    'title' => $section->title,
+                    'instruction' => $section->instruction,
+                    'ordering' => $section->ordering,
+                ]);
+
+                $links = DB::table('assessment_section_questions')
+                    ->where('assessment_section_id', $section->id)
+                    ->orderBy('ordering')
+                    ->get(['question_id', 'ordering'])
+                    ->filter(fn ($link) => isset($inPaper[(int) $link->question_id]))
+                    ->map(fn ($link) => [
+                        'assessment_section_id' => $newSection->id,
+                        'question_id' => $link->question_id,
+                        'ordering' => $link->ordering,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ])
+                    ->all();
+
+                if ($links) {
+                    DB::table('assessment_section_questions')->insert($links);
+                }
+            }
+
+            $copy->update(['question_count' => count($questionIds)]);
+
+            return $copy;
+        });
+
+        return response()->json([
+            'message' => 'Assessment duplicated. The copy is a draft; change its questions, then publish and assign it.',
+            'assessment' => $copy->fresh(),
+        ], 201);
     }
 
     public function archive(Request $request, $id)

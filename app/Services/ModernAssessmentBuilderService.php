@@ -643,8 +643,27 @@ class ModernAssessmentBuilderService
         $objectiveFilter = $filters['objective_filter']?? 'all';
         $specificObjectiveId =$filters['learning_objective_id']?? null;
 
+        // A question belongs to an objective when it, or any of its sub-questions,
+        // is tagged with it, so one question can serve several objectives.
+        $coversObjectives = fn (array $ids) => function (Builder $q) use ($ids) {
+            $q->whereIn('learning_objective_id', $ids)
+                ->orWhereHas('subQuestions', fn (Builder $s) => $s->whereIn('learning_objective_id', $ids));
+        };
+
         if ($specificObjectiveId !== null && $specificObjectiveId !== '') {
-            $query->where('learning_objective_id', (int) $specificObjectiveId);
+            $query->where($coversObjectives([(int) $specificObjectiveId]));
+        } elseif (!empty($filters['learning_objective_ids'])) {
+            // The assessment's chosen objectives. Questions not tagged to any
+            // objective stay visible (inside the selected topics) so they can
+            // still be picked; those tagged only to other objectives do not.
+            $ids = collect($filters['learning_objective_ids'])->map(fn ($id) => (int) $id)->unique()->values()->all();
+            $query->where(function (Builder $q) use ($ids, $coversObjectives) {
+                $q->where($coversObjectives($ids))
+                    ->orWhere(function (Builder $u) {
+                        $u->whereNull('learning_objective_id')
+                            ->whereDoesntHave('subQuestions', fn (Builder $s) => $s->whereNotNull('learning_objective_id'));
+                    });
+            });
         } elseif (
             $objectiveFilter === 'none'
         ) {
@@ -829,11 +848,13 @@ class ModernAssessmentBuilderService
                 ]);
             }
 
-            if ($question->learning_objective_id && !in_array(
-                    (int) $question
-                        ->learning_objective_id, $objectiveIds, true
-                )
-            ) {
+            $question->loadMissing('subQuestions:id,parent_question_id,learning_objective_id');
+            $covered = collect([$question->learning_objective_id])
+                ->merge($question->subQuestions->pluck('learning_objective_id'))
+                ->filter()
+                ->map(fn ($id) => (int) $id);
+
+            if ($covered->isNotEmpty() && $covered->intersect($objectiveIds)->isEmpty()) {
                 throw ValidationException::withMessages([
                     'question_ids' => "Question {$question->id} is linked to an objective not selected for this assessment.",
                 ]);

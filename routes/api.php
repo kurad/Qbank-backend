@@ -403,6 +403,7 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     */
 
     Route::post('/assessment-builder', [ModernAssessmentBuilderController::class, 'store']);
+    Route::get('/assessment-builder/curriculum-tree', [ModernAssessmentBuilderController::class, 'curriculumTree']);
     Route::get('/assessment-builder/question-pool', [ModernAssessmentBuilderController::class, 'questionPool']);
     Route::get('/assessment-builder/{assessment}', [ModernAssessmentBuilderController::class, 'show']);
     Route::put('/assessment-builder/{assessment}', [ModernAssessmentBuilderController::class, 'update']);
@@ -433,6 +434,7 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::put('/assessments/{id}/reorder', [AssessmentController::class, 'reorderQuestions']);
     Route::put('/assessments/{id}/instructions', [AssessmentController::class, 'updateInstructions']);
     Route::put('/assessments/{id}/settings', [AssessmentController::class, 'updateSettings']);
+    Route::post('/assessments/{id}/duplicate', [AssessmentController::class, 'duplicate']);
     Route::post('/assessments/{id}/archive', [AssessmentController::class, 'archive']);
     Route::post('/assessments/{id}/restore', [AssessmentController::class, 'restore']);
     Route::post('/assessments/{id}/questions', [AssessmentController::class, 'addQuestions']);
