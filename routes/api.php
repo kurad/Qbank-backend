@@ -405,6 +405,7 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::post('/assessment-builder', [ModernAssessmentBuilderController::class, 'store']);
     Route::get('/assessment-builder/curriculum-tree', [ModernAssessmentBuilderController::class, 'curriculumTree']);
     Route::get('/assessment-builder/question-pool', [ModernAssessmentBuilderController::class, 'questionPool']);
+    Route::post('/assessment-builder/{assessment}/plan-suggestions', [ModernAssessmentBuilderController::class, 'planSuggestions']);
     Route::get('/assessment-builder/{assessment}', [ModernAssessmentBuilderController::class, 'show']);
     Route::put('/assessment-builder/{assessment}', [ModernAssessmentBuilderController::class, 'update']);
     Route::put('/assessment-builder/{assessment}/scope', [ModernAssessmentBuilderController::class, 'updateScope']);

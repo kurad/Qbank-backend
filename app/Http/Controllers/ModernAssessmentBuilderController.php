@@ -402,6 +402,28 @@ class ModernAssessmentBuilderController extends Controller
         ]);
     }
 
+    /**
+     * Questions that satisfy the question plan for this draft. Not saved:
+     * the builder adds the ones the teacher accepts.
+     */
+    public function planSuggestions(Assessment $assessment, Request $request)
+    {
+        $validated = $request->validate([
+            'seed' => ['nullable', 'integer'],
+        ]);
+
+        $result = $this->service->suggestForPlan(
+            $assessment,
+            $request->user()->id,
+            $validated['seed'] ?? null
+        );
+
+        return response()->json([
+            'questions' => $result['questions'],
+            'report' => $result['report'],
+        ]);
+    }
+
     public function questionPool(Request $request)
     {
         $validated = $request->validate([

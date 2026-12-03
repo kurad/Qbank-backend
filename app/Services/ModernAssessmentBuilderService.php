@@ -573,6 +573,35 @@ class ModernAssessmentBuilderService
         int $userId,
         array $filters
     ) {
+        $uniqueQuestions = $this->poolCandidates($userId, $filters);
+
+        // Deduplicate only after all access and filter constraints have been applied.
+        $perPage = max(1, min((int) ($filters['per_page'] ?? 25), 100));
+
+        $page = max(1, (int) request()->input('page', 1));
+        $total = $uniqueQuestions->count();
+        $items = $uniqueQuestions->slice(($page - 1) * $perPage, $perPage)->values();
+
+        return new LengthAwarePaginator(
+            $items,
+            $total,
+            $perPage,
+            $page,
+            [
+                'path' => request()->url(),
+                'query' => request()->query(),
+            ]
+        );
+    }
+
+    /**
+     * Every eligible question for the given filters (deduplicated, unpaged).
+     * Shared by the paged pool and the plan-driven suggestion.
+     */
+    public function poolCandidates(
+        int $userId,
+        array $filters
+    ): \Illuminate\Support\Collection {
         $user = auth()->user();
 
         $query = Question::query()
@@ -701,9 +730,6 @@ class ModernAssessmentBuilderService
             $query->where('marks', '<=', $filters['max_marks']);
         }
 
-        // Deduplicate only after all access and filter constraints have been applied.
-        $perPage = max(1, min((int) ($filters['per_page'] ?? 25), 100));
-
         $questions = $query
             ->orderBy('topic_id')
             ->orderByRaw('learning_objective_id IS NULL DESC')
@@ -711,27 +737,291 @@ class ModernAssessmentBuilderService
             ->orderBy('id')
             ->get();
 
-        $uniqueQuestions = $questions
+        return $questions
             ->unique(function (Question $question) {
                 return $question->question_fingerprint
                     ?: 'legacy-' . $question->id;
             })
             ->values();
+    }
 
-        $page = max(1, (int) request()->input('page', 1));
-        $total = $uniqueQuestions->count();
-        $items = $uniqueQuestions->slice(($page - 1) * $perPage, $perPage)->values();
+    /**
+     * Choose questions that satisfy the assessment's question plan.
+     *
+     * Nothing is saved. The plan is two sets of totals (thinking skills and,
+     * optionally, question types) that must both add up to the same number, so
+     * choosing is a small flow problem: the most questions that meet both sets
+     * of totals at once. Questions already in the assessment count towards the
+     * plan, so this only fills what is left. Within each slot it spreads the
+     * picks over the selected objectives (least covered first) and prefers
+     * questions this teacher has used least.
+     *
+     * Returns the questions to add plus a report of what could not be met.
+     */
+    public function suggestForPlan(
+        Assessment $assessment,
+        int $userId,
+        ?int $seed = null
+    ): array {
+        $this->ensureDraftOwner($assessment, $userId);
 
-        return new LengthAwarePaginator(
-            $items,
-            $total,
-            $perPage,
-            $page,
-            [
-                'path' => request()->url(),
-                'query' => request()->query(),
-            ]
-        );
+        $blueprint = $assessment->question_blueprint;
+        $total = (int) ($blueprint['total_questions'] ?? 0);
+
+        if (!is_array($blueprint) || $total < 1) {
+            throw ValidationException::withMessages([
+                'question_blueprint' => 'Set the question plan before filling it.',
+            ]);
+        }
+
+        $levels = ['remembering', 'understanding', 'applying', 'analyzing', 'evaluating', 'creating'];
+        $typeKeys = ['mcq', 'true_false', 'matching', 'short_answer', 'open_ended'];
+
+        $bloomPlan = ($blueprint['mode'] ?? '') === 'blueprint'
+            ? array_filter(array_map('intval', $blueprint['bloom_distribution'] ?? []), fn ($n) => $n > 0)
+            : [];
+        $typePlan = array_filter(array_map('intval', $blueprint['type_distribution'] ?? []), fn ($n) => $n > 0);
+
+        $useBloom = !empty($bloomPlan);
+        $useType = !empty($typePlan);
+        $bloomDemand = $useBloom ? $bloomPlan : ['any' => $total];
+        $typeDemand = $useType ? $typePlan : ['any' => $total];
+
+        $bloomOf = fn (Question $q) => $useBloom ? ($q->difficulty_level ?: 'understanding') : 'any';
+        $typeOf = fn (Question $q) => $useType ? $q->question_type : 'any';
+
+        // What the assessment already holds.
+        $selected = $assessment->assessmentQuestions()->with('question.subQuestions')->get()
+            ->pluck('question')->filter()->values();
+        $selectedIds = $selected->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        $scopeObjectiveIds = $assessment->learningObjectives()->pluck('learning_objectives.id')
+            ->map(fn ($id) => (int) $id)->all();
+
+        $covered = function (Question $q) use ($scopeObjectiveIds): array {
+            return collect([$q->learning_objective_id])
+                ->merge($q->relationLoaded('subQuestions') ? $q->subQuestions->pluck('learning_objective_id') : [])
+                ->filter()->map(fn ($id) => (int) $id)->unique()
+                ->filter(fn ($id) => !$scopeObjectiveIds || in_array($id, $scopeObjectiveIds, true))
+                ->values()->all();
+        };
+
+        $haveBloom = [];
+        $haveType = [];
+        $objectiveCount = array_fill_keys($scopeObjectiveIds, 0);
+        foreach ($selected as $q) {
+            $haveBloom[$bloomOf($q)] = ($haveBloom[$bloomOf($q)] ?? 0) + 1;
+            $haveType[$typeOf($q)] = ($haveType[$typeOf($q)] ?? 0) + 1;
+            foreach ($covered($q) as $oid) {
+                $objectiveCount[$oid] = ($objectiveCount[$oid] ?? 0) + 1;
+            }
+        }
+
+        $needBloom = [];
+        foreach ($bloomDemand as $key => $n) {
+            $needBloom[$key] = max(0, (int) $n - ($haveBloom[$key] ?? 0));
+        }
+        $needType = [];
+        foreach ($typeDemand as $key => $n) {
+            $needType[$key] = max(0, (int) $n - ($haveType[$key] ?? 0));
+        }
+        $target = max(0, $total - count($selectedIds));
+
+        // Candidates inside the assessment's scope, not already chosen.
+        $filters = [
+            'unit_ids' => $assessment->units()->pluck('units.id')->all(),
+            'topic_ids' => $assessment->topics()->pluck('topics.id')->all(),
+            'learning_objective_ids' => $scopeObjectiveIds,
+        ];
+        $pool = $this->poolCandidates($userId, $filters)
+            ->reject(fn (Question $q) => in_array((int) $q->id, $selectedIds, true))
+            ->values();
+
+        $usage = DB::table('question_usages')
+            ->join('assessments', 'assessments.id', '=', 'question_usages.assessment_id')
+            ->where('assessments.creator_id', $userId)
+            ->whereIn('question_usages.question_id', $pool->pluck('id'))
+            ->groupBy('question_usages.question_id')
+            ->selectRaw('question_usages.question_id as qid, count(*) as uses')
+            ->get()
+            ->pluck('uses', 'qid');
+
+        // Candidates grouped by (thinking skill, type); ignore what the plan cannot use.
+        $cells = [];
+        $availableBloom = [];
+        $availableType = [];
+        foreach ($pool as $q) {
+            $b = $bloomOf($q);
+            $t = $typeOf($q);
+            if (!array_key_exists($b, $needBloom) && !array_key_exists($b, $bloomDemand)) {
+                continue;
+            }
+            if (!array_key_exists($t, $typeDemand)) {
+                continue;
+            }
+            $cells[$b][$t][] = $q;
+            $availableBloom[$b] = ($availableBloom[$b] ?? 0) + 1;
+            $availableType[$t] = ($availableType[$t] ?? 0) + 1;
+        }
+
+        // Maximum number of questions meeting both sets of totals.
+        $allocation = $this->planAllocation($needBloom, $needType, $cells, $target);
+
+        if ($seed !== null) {
+            mt_srand($seed);
+        }
+
+        $chosen = [];
+        $remaining = $allocation;
+        $guard = 0;
+        while (array_sum(array_map('array_sum', $remaining)) > 0 && $guard++ < 5000) {
+            foreach ($remaining as $b => $row) {
+                foreach ($row as $t => $count) {
+                    if ($count < 1 || empty($cells[$b][$t])) {
+                        $remaining[$b][$t] = 0;
+                        continue;
+                    }
+
+                    $bestKey = null;
+                    $bestScore = null;
+                    foreach ($cells[$b][$t] as $key => $q) {
+                        $ids = $covered($q);
+                        $coverage = $ids ? min(array_map(fn ($id) => $objectiveCount[$id] ?? 0, $ids)) : 1000000;
+                        $score = [$coverage, (int) ($usage[$q->id] ?? 0), mt_rand()];
+                        if ($bestScore === null || $score < $bestScore) {
+                            $bestScore = $score;
+                            $bestKey = $key;
+                        }
+                    }
+
+                    $q = $cells[$b][$t][$bestKey];
+                    unset($cells[$b][$t][$bestKey]);
+                    foreach ($covered($q) as $oid) {
+                        $objectiveCount[$oid] = ($objectiveCount[$oid] ?? 0) + 1;
+                    }
+                    $chosen[] = $q;
+                    $remaining[$b][$t] = $count - 1;
+                }
+            }
+        }
+
+        $chosenBloom = [];
+        $chosenType = [];
+        foreach ($chosen as $q) {
+            $chosenBloom[$bloomOf($q)] = ($chosenBloom[$bloomOf($q)] ?? 0) + 1;
+            $chosenType[$typeOf($q)] = ($chosenType[$typeOf($q)] ?? 0) + 1;
+        }
+
+        $rows = function (array $demand, array $have, array $added, array $available) {
+            $out = [];
+            foreach ($demand as $key => $planned) {
+                $already = $have[$key] ?? 0;
+                $new = $added[$key] ?? 0;
+                $out[] = [
+                    'key' => $key,
+                    'planned' => (int) $planned,
+                    'already' => $already,
+                    'added' => $new,
+                    'missing' => max(0, (int) $planned - $already - $new),
+                    'available' => (int) ($available[$key] ?? 0),
+                ];
+            }
+            return $out;
+        };
+
+        $uncovered = collect($scopeObjectiveIds)
+            ->filter(fn ($id) => ($objectiveCount[$id] ?? 0) === 0)
+            ->values();
+        $uncoveredNames = $uncovered->isEmpty()
+            ? []
+            : LearningObjective::whereIn('id', $uncovered->take(10))->get(['id', 'objective', 'code'])
+                ->map(fn ($o) => ['id' => $o->id, 'objective' => $o->objective, 'code' => $o->code])->all();
+
+        return [
+            'questions' => collect($chosen)->values(),
+            'report' => [
+                'total_planned' => $total,
+                'already_selected' => count($selectedIds),
+                'added' => count($chosen),
+                'missing' => max(0, $target - count($chosen)),
+                'thinking_skills' => $useBloom ? $rows($bloomDemand, $haveBloom, $chosenBloom, $availableBloom) : [],
+                'question_types' => $useType ? $rows($typeDemand, $haveType, $chosenType, $availableType) : [],
+                'uncovered_objective_count' => $uncovered->count(),
+                'uncovered_objectives' => $uncoveredNames,
+            ],
+        ];
+    }
+
+    /**
+     * Largest allocation of questions to (thinking skill, type) slots so that
+     * no skill or type exceeds what is still needed and no slot exceeds what
+     * the bank has. Plain augmenting-path max-flow; the graph has a few dozen
+     * nodes.
+     *
+     * @return array<string, array<string, int>> allocation[skill][type]
+     */
+    protected function planAllocation(array $needBloom, array $needType, array $cells, int $target): array
+    {
+        $bKeys = array_keys($needBloom);
+        $tKeys = array_keys($needType);
+        $nB = count($bKeys);
+        $nT = count($tKeys);
+
+        // Nodes: 0 source, 1..nB skills, nB+1..nB+nT types, last sink.
+        $sink = $nB + $nT + 1;
+        $cap = array_fill(0, $sink + 1, array_fill(0, $sink + 1, 0));
+
+        $flowCap = $target;
+        foreach ($bKeys as $i => $b) {
+            $cap[0][$i + 1] = min($needBloom[$b], $flowCap);
+            foreach ($tKeys as $j => $t) {
+                $cap[$i + 1][$nB + 1 + $j] = count($cells[$b][$t] ?? []);
+            }
+        }
+        foreach ($tKeys as $j => $t) {
+            $cap[$nB + 1 + $j][$sink] = min($needType[$t], $flowCap);
+        }
+
+        $original = $cap;
+        $sent = 0;
+        while ($sent < $target) {
+            $parent = array_fill(0, $sink + 1, -1);
+            $parent[0] = 0;
+            $queue = [0];
+            while ($queue && $parent[$sink] === -1) {
+                $u = array_shift($queue);
+                for ($v = 0; $v <= $sink; $v++) {
+                    if ($parent[$v] === -1 && $cap[$u][$v] > 0) {
+                        $parent[$v] = $u;
+                        $queue[] = $v;
+                    }
+                }
+            }
+            if ($parent[$sink] === -1) {
+                break;
+            }
+            $push = PHP_INT_MAX;
+            for ($v = $sink; $v !== 0; $v = $parent[$v]) {
+                $push = min($push, $cap[$parent[$v]][$v]);
+            }
+            $push = min($push, $target - $sent);
+            for ($v = $sink; $v !== 0; $v = $parent[$v]) {
+                $cap[$parent[$v]][$v] -= $push;
+                $cap[$v][$parent[$v]] += $push;
+            }
+            $sent += $push;
+        }
+
+        $allocation = [];
+        foreach ($bKeys as $i => $b) {
+            foreach ($tKeys as $j => $t) {
+                $u = $i + 1;
+                $v = $nB + 1 + $j;
+                $allocation[$b][$t] = max(0, $original[$u][$v] - $cap[$u][$v]);
+            }
+        }
+
+        return $allocation;
     }
 
     public function addQuestions(
