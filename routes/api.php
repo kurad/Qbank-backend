@@ -146,6 +146,9 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::get('/session-info', [AuthController::class, 'sessionInfo']);
     Route::get('/admin/dashboard-summary', [AdminDashboardController::class, 'summary']);
     Route::get('/admin/school-insights', [AdminDashboardController::class, 'insights']);
+    Route::get('/admin/remedial', [\App\Http\Controllers\AdminRemedialController::class, 'index']);
+    Route::get('/admin/remedial/export', [\App\Http\Controllers\AdminRemedialController::class, 'export']);
+    Route::put('/admin/remedial/{student}/{group}', [\App\Http\Controllers\AdminRemedialController::class, 'decide'])->whereNumber(['student', 'group']);
     Route::get('/admin/ai-usage', [AIUsageController::class, 'index']);
     Route::get('/admin/ai-gateway', [AIGatewaySettingsController::class, 'show']);
     Route::put('/admin/ai-gateway', [AIGatewaySettingsController::class, 'save'])->middleware('throttle:20,1');
@@ -613,6 +616,8 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::get('/teacher/support/stalled-learners', [LearningSupportController::class, 'teacherStalledLearners']);
     Route::get('/teacher/support/revision-evidence', [LearningSupportController::class, 'teacherRevisionEvidence']);
     Route::get('/teacher/support/objective-feedback', [LearningSupportController::class, 'teacherObjectiveFeedback']);
+    Route::get('/teacher/weak-objectives', [\App\Http\Controllers\TeacherWeakObjectivesController::class, 'index']);
+    Route::get('/teacher/weak-objectives/export', [\App\Http\Controllers\TeacherWeakObjectivesController::class, 'export']);
     Route::get('/teacher/support/threads', [LearningSupportController::class, 'teacherThreads']);
     Route::post('/teacher/support/threads', [LearningSupportController::class, 'createThread']);
     Route::post('/teacher/support/threads/{thread}/messages', [LearningSupportController::class, 'addMessage']);

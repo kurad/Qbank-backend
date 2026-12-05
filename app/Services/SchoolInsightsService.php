@@ -217,7 +217,7 @@ class SchoolInsightsService
 
     // ------------------------------------------------------------------------
 
-    private function activeStudents(array $ids): Collection
+    public function activeStudents(array $ids): Collection
     {
         $out = collect();
         foreach (array_chunk($ids, 1000) as $chunk) {
@@ -237,7 +237,7 @@ class SchoolInsightsService
      * this week and the previous week, across assessments, practice, tutor
      * sessions and formative attempts.
      */
-    private function activityByStudent(array $studentIds, Carbon $weekStart, Carbon $prevStart): array
+    public function activityByStudent(array $studentIds, Carbon $weekStart, Carbon $prevStart): array
     {
         $sources = [
             ['student_assessments', 'completed_at'],
