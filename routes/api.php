@@ -237,6 +237,7 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::get('/grade-subjects/{gradeSubject}', [GradeSubjectController::class, 'show']);
     Route::put('/grade-subjects/{gradeSubject}', [GradeSubjectController::class, 'update']);
     Route::delete('/grade-subjects/{gradeSubject}', [GradeSubjectController::class, 'destroy']);
+    Route::post('/grade-subjects/{gradeSubject}/restore', [GradeSubjectController::class, 'restore'])->whereNumber('gradeSubject');
 
     Route::post('/subjects', [SubjectController::class, 'createSubject']);
     Route::put('/subjects/{id}', [SubjectController::class, 'update']);

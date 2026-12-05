@@ -17,7 +17,25 @@ class GradeSubject extends Model
         'grade_level_id',
         'subject_id',
         'language_profile',
+        'archived_at',
     ];
+
+    protected $casts = ['archived_at' => 'datetime'];
+
+    public function scopeActive($query)
+    {
+        return $query->whereNull('archived_at');
+    }
+
+    /** True when nothing hangs off this area, so it can be deleted without losing anything. */
+    public function isEmpty(): bool
+    {
+        return !$this->units()->exists()
+            && !$this->topics()->exists()
+            && !$this->groups()->exists()
+            && !$this->learningPeriods()->exists()
+            && !\App\Models\TutorSession::where('grade_subject_id', $this->id)->exists();
+    }
 
     protected $appends = ['language'];
 

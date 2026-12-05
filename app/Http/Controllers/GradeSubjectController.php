@@ -21,6 +21,8 @@ class GradeSubjectController extends Controller
 
         if ($user->role === 'teacher') {
             $query->where('teacher_id', $user->id);
+            // Removed areas are hidden unless the teacher asks for them (to restore one).
+            $request->boolean('archived') ? $query->whereNotNull('archived_at') : $query->whereNull('archived_at');
         } elseif ($request->filled('teacher_id')) {
             $query->where('teacher_id', $request->integer('teacher_id'));
         }
@@ -62,6 +64,10 @@ class GradeSubjectController extends Controller
                 ->first();
 
             if ($existing) {
+                if ($existing->archived_at) {
+                    $existing->update(['archived_at' => null]); // adding it again brings it back
+                }
+
                 return response()->json([
                     'message' => 'This teaching area is already in your workspace.',
                     'data' => $existing->load(['subject', 'gradeLevel', 'teacher'])->loadCount(['units', 'groups']),
@@ -160,14 +166,38 @@ class GradeSubjectController extends Controller
         ]);
     }
 
-    public function destroy(GradeSubject $gradeSubject)
+    public function destroy(Request $request, GradeSubject $gradeSubject)
     {
         $this->authorize('delete', $gradeSubject);
+
+        // A teacher removing an area must never destroy curriculum or learner history
+        // (units, topics, questions, learning periods and Tutor sessions all cascade).
+        // Areas with content are hidden and can be restored; only empty ones are deleted.
+        if ($request->user()->role === 'teacher' && !$gradeSubject->isEmpty()) {
+            $gradeSubject->update(['archived_at' => now()]);
+
+            return response()->json([
+                'message' => 'Teaching area removed from your list. Its content is kept and you can restore it.',
+                'archived' => true,
+            ]);
+        }
 
         $gradeSubject->delete();
 
         return response()->json([
             'message' => 'Teaching area deleted successfully.',
+            'archived' => false,
+        ]);
+    }
+
+    public function restore(GradeSubject $gradeSubject)
+    {
+        $this->authorize('update', $gradeSubject);
+        $gradeSubject->update(['archived_at' => null]);
+
+        return response()->json([
+            'message' => 'Teaching area restored.',
+            'data' => $gradeSubject->fresh()->load(['subject', 'gradeLevel', 'teacher'])->loadCount(['units', 'groups']),
         ]);
     }
 }

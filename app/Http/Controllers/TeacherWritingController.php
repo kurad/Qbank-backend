@@ -66,7 +66,7 @@ class TeacherWritingController extends Controller
             ->selectRaw('group_id, count(*) as n')->groupBy('group_id')->pluck('n', 'group_id');
 
         return response()->json(['data' => $tasks->map(fn ($t) => [
-            'id' => $t->id, 'title' => $t->title, 'class' => $t->group?->group_name,
+            'id' => $t->id, 'title' => $t->title, 'class' => $t->group?->group_name, 'grade_subject_id' => $t->grade_subject_id,
             'subject' => $t->gradeSubject?->subject?->name, 'language_key' => $t->language_profile,
             'language' => LanguageProfiles::get($t->language_profile)['label'] ?? $t->language_profile,
             'due_at' => $t->due_at?->toIso8601String(), 'status' => $t->status,
@@ -234,7 +234,7 @@ class TeacherWritingController extends Controller
 
     private function subjectQuery(User $u)
     {
-        return GradeSubject::query()->when(
+        return GradeSubject::query()->active()->when(
             $u->role === 'admin',
             fn ($q) => $q->where('school_id', $u->school_id),
             fn ($q) => $q->where('teacher_id', $u->id)
