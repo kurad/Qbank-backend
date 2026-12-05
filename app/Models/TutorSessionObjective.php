@@ -23,6 +23,8 @@ class TutorSessionObjective extends Model
         'notes',
         'support_status',
         'support_reason',
+        'felt',
+        'icebreaker_state',
         'supporting_source_ids',
         'supporting_source_started_at',
         'supporting_source_mastered_at',

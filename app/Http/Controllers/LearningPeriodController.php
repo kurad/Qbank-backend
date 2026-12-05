@@ -198,6 +198,8 @@ class LearningPeriodController extends Controller
             ],
             'require_formative_assessment' => ['sometimes', 'boolean'],
             'tutor_mode' => ['sometimes', 'in:learn,revise'],
+            'tutor_tone' => ['sometimes', 'in:playful,friendly,neutral'],
+            'tutor_icebreakers' => ['sometimes', 'in:off,occasional,on'],
             'start_date' => [
                 'required',
                 'date',
@@ -231,6 +233,8 @@ class LearningPeriodController extends Controller
             'status' => 'draft',
             'require_formative_assessment' => ($data['tutor_mode'] ?? 'learn') === 'revise' ? false : ($data['require_formative_assessment'] ?? true),
             'tutor_mode' => $data['tutor_mode'] ?? 'learn',
+            'tutor_tone' => $data['tutor_tone'] ?? 'friendly',
+            'tutor_icebreakers' => $data['tutor_icebreakers'] ?? 'occasional',
             'created_by' => $request->user()->id,
         ]);
 
@@ -277,6 +281,8 @@ class LearningPeriodController extends Controller
             ],
             'require_formative_assessment' => ['sometimes', 'boolean'],
             'tutor_mode' => ['sometimes', 'in:learn,revise'],
+            'tutor_tone' => ['sometimes', 'in:playful,friendly,neutral'],
+            'tutor_icebreakers' => ['sometimes', 'in:off,occasional,on'],
             'start_date' => [
                 'required',
                 'date',
@@ -394,6 +400,8 @@ class LearningPeriodController extends Controller
                     'status' => $publish ? 'published' : 'draft',
                     'require_formative_assessment' => ($data['tutor_mode'] ?? 'learn') === 'revise' ? false : ($data['require_formative_assessment'] ?? true),
             'tutor_mode' => $data['tutor_mode'] ?? 'learn',
+            'tutor_tone' => $data['tutor_tone'] ?? 'friendly',
+            'tutor_icebreakers' => $data['tutor_icebreakers'] ?? 'occasional',
                     'created_by' => $request->user()->id,
                     'published_at' => $publish ? now() : null,
                 ]);
@@ -482,6 +490,8 @@ class LearningPeriodController extends Controller
             ],
             'require_formative_assessment' => ['sometimes', 'boolean'],
             'tutor_mode' => ['sometimes', 'in:learn,revise'],
+            'tutor_tone' => ['sometimes', 'in:playful,friendly,neutral'],
+            'tutor_icebreakers' => ['sometimes', 'in:off,occasional,on'],
             'start_date' => [
                 'sometimes',
                 'required',

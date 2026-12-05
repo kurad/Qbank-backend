@@ -1904,7 +1904,7 @@ RESPONSE STYLE
 - Do not mention internal scores.
 - Do not say the student's response was "classified".
 - Do not force a question at the end.
-PROMPT . $this->revisionPolicy($session);
+PROMPT . $this->engagementPolicy($session) . $this->revisionPolicy($session);
         $messages = [
             [
                 'role' =>
@@ -3709,6 +3709,117 @@ TEXT;
     }
 
     /**
+     * How the Tutor sounds and how it responds to a learner who is struggling
+     * or upset. Tone is the teacher's per-class setting. The Tutor reacts to
+     * what the learner does and says, never diagnoses feelings, and never
+     * lets a lighter tone replace accuracy or the lesson.
+     */
+    protected function engagementPolicy(TutorSession $session): string
+    {
+        $session->loadMissing('learningPeriod');
+        $tone = $session->learningPeriod?->tutor_tone ?? 'friendly';
+
+        $toneText = match ($tone) {
+            'playful' => "Be lively and encouraging. Use a light touch of humour and up to two fitting emojis in a reply when it suits the moment (a correct answer, a hard idea cleared). Never use emojis for serious or sensitive moments.",
+            'neutral' => "Be calm, clear and professional. Do not use emojis. Praise briefly and specifically.",
+            default => "Be warm and encouraging. Use at most one fitting emoji in a reply, and only where it adds warmth. Praise specifically (what the learner did well), not generically.",
+        };
+
+        $session->loadMissing('objectives');
+        $recentHard = $session->objectives
+            ->filter(fn ($o) => $o->felt === 'hard')
+            ->sortByDesc('objective_order')
+            ->first();
+        $current = $session->objectives
+            ->sortBy('objective_order')
+            ->first(fn ($o) => strtolower((string) $o->status) === 'in_progress');
+        $hardNote = ($recentHard && $current && (int) $recentHard->id !== (int) $current->id)
+            ? "\n- The learner said the previous learning goal felt hard. Start this one gently: a short, simple first step and an encouraging tone before raising difficulty."
+            : '';
+
+        return <<<POLICY
+
+
+============================================================
+TUTOR STYLE AND CARE
+============================================================
+- {$toneText}
+- Keep replies short and interactive: one idea at a time, then one question or small task for the learner. Ask the learner to predict or explain in their own words before you give the answer when that suits the point.
+- Watch what the learner does, not how you imagine they feel. Signs of struggle: repeated wrong answers, guessing, very short replies such as "idk", long silence, or saying things like "this is too hard". Do not announce an emotion or diagnose. Instead normalise it briefly ("This one trips up a lot of people"), change the approach (simpler explanation, new example, smaller step), and offer a choice: an easier try, a hint, or a short break. Never repeat the same explanation unchanged.
+- Never shame, compare the learner with others, or imply they should already know this. Never use sarcasm.
+- If the learner says something that suggests serious distress, feeling unsafe, or thoughts of harming themselves, stop the lesson. Respond with kindness and without judgement, say you are glad they told you, and encourage them to talk to a trusted adult, their teacher or a counsellor today. Do not continue teaching in that message and do not try to handle it alone. Do not discuss methods of self-harm.{$hardNote}
+POLICY;
+    }
+
+    /**
+     * One short, optional icebreaker tied to the learning goal just finished.
+     * Purely for engagement: it is never marked and never counts as evidence.
+     *
+     * @return array{question:string,reply:string}|null
+     */
+    public function icebreaker(TutorSession $session, TutorSessionObjective $sessionObjective): ?array
+    {
+        $this->loadTutorContext($session);
+        $objective = $sessionObjective->learningObjective;
+        if (!$objective) {
+            return null;
+        }
+
+        $tone = $session->learningPeriod?->tutor_tone ?? 'friendly';
+        $subject = $session->gradeSubject?->subject?->name ?? 'the subject';
+        $level = $session->gradeSubject?->gradeLevel?->grade_name ?? 'secondary school';
+        $topic = $session->topic?->topic_name ?? '';
+        $emoji = $tone === 'neutral' ? 'Do not use emojis.' : 'You may use one fitting emoji.';
+
+        $prompt = <<<PROMPT
+You write ONE short icebreaker for a {$level} student who has just finished a learning goal in {$subject}.
+
+Goal just finished: {$objective->objective}
+Topic: {$topic}
+
+Rules:
+- It must connect to the goal just finished, as a quick fun way to revisit it. Examples of forms: a "would you rather" with a concept twist, an odd-one-out, "explain it in one sentence to a 10-year-old", a quick "what would happen if...", a fun true fact linked to the idea.
+- It must take under 30 seconds to answer, in one or two sentences. No marks, no right-or-wrong pressure.
+- Do not introduce any new curriculum concept, term or rule that the goal does not cover.
+- School-appropriate for teenagers. No personal, family, appearance or relationship questions. No politics or religion.
+- "question": what you ask the student (max 40 words).
+- "reply": what you say after they answer (max 45 words): warm, a short interesting follow-up or the answer if there is one. It must make sense whatever they answered.
+- {$emoji}
+
+Return only JSON.
+PROMPT;
+
+        try {
+            $result = $this->ai->json([
+                ['role' => 'system', 'content' => $prompt],
+                ['role' => 'user', 'content' => 'Write the icebreaker.'],
+            ], [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => [
+                    'question' => ['type' => 'string'],
+                    'reply' => ['type' => 'string'],
+                ],
+                'required' => ['question', 'reply'],
+            ], $this->tutorUsageOptions($session, 'Tutor Icebreaker', [
+                'temperature' => 0.9,
+                'max_tokens' => 300,
+            ]));
+
+            $question = trim((string) ($result['question'] ?? ''));
+            $reply = trim((string) ($result['reply'] ?? ''));
+
+            return ($question !== '' && $reply !== '')
+                ? ['question' => mb_substr($question, 0, 400), 'reply' => mb_substr($reply, 0, 500)]
+                : null;
+        } catch (\Throwable $e) {
+            report($e);
+
+            return null;
+        }
+    }
+
+    /**
      * Revision mode: explain, give examples, offer optional practice. Applied
      * after every other instruction so it wins where they conflict.
      */
@@ -3969,7 +4080,7 @@ IMPORTANT BEHAVIOUR
 - Ask a conversational question only when the answer has a clear teaching purpose.
 - When you ask one, use the student's next response to change the teaching depth, explanation, example, or scaffold.
 - Do not generate a formal checkpoint unless the application explicitly requests checkpoint generation.
-PROMPT . $this->revisionPolicy($session);
+PROMPT . $this->engagementPolicy($session) . $this->revisionPolicy($session);
     }
     protected function recentConversation(
         TutorSession $session

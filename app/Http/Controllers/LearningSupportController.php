@@ -135,6 +135,70 @@ class LearningSupportController extends Controller
      * introduced. Lets a teacher follow up before the learner has to ask.
      */
     /**
+     * Class-level view of how learning goals felt to students (their one-tap
+     * rating) and how icebreakers are landing. Aggregate only: no student
+     * names and no per-student feelings, so it shows which goals to revisit
+     * in class, not who said what.
+     */
+    public function teacherObjectiveFeedback(Request $request)
+    {
+        $teacher = $this->teacher($request);
+
+        $periodIds = LearningPeriod::query()
+            ->when(
+                $teacher->role !== 'admin',
+                fn ($query) => $query->where('created_by', $teacher->id)
+            )
+            ->when($request->query('group_id'), fn ($query, $groupId) => $query->where('group_id', (int) $groupId))
+            ->when($request->query('learning_period_id'), fn ($query, $id) => $query->whereKey((int) $id))
+            ->pluck('id');
+
+        $rows = \App\Models\TutorSessionObjective::query()
+            ->whereHas('session', fn ($q) => $q->whereIn('learning_period_id', $periodIds))
+            ->where(fn ($q) => $q->whereNotNull('felt')->orWhereNotNull('icebreaker_state'))
+            ->with('learningObjective:id,code,objective')
+            ->get(['id', 'learning_objective_id', 'felt', 'icebreaker_state']);
+
+        $icebreakers = ['shown' => 0, 'tried' => 0, 'skipped' => 0];
+        $byObjective = [];
+
+        foreach ($rows as $row) {
+            if ($row->icebreaker_state) {
+                $icebreakers['shown']++;
+                if (isset($icebreakers[$row->icebreaker_state]) && $row->icebreaker_state !== 'shown') {
+                    $icebreakers[$row->icebreaker_state]++;
+                }
+            }
+
+            if (!$row->felt || !$row->learningObjective) {
+                continue;
+            }
+
+            $key = $row->learning_objective_id;
+            $byObjective[$key] ??= [
+                'objective_code' => $row->learningObjective->code,
+                'objective' => $row->learningObjective->objective,
+                'easy' => 0, 'ok' => 0, 'hard' => 0, 'total' => 0,
+            ];
+            $byObjective[$key][$row->felt]++;
+            $byObjective[$key]['total']++;
+        }
+
+        // Only goals with enough answers to mean something; hardest first.
+        $goals = collect($byObjective)
+            ->filter(fn ($g) => $g['total'] >= 3)
+            ->map(fn ($g) => $g + ['hard_share' => round($g['hard'] / $g['total'], 2)])
+            ->sortByDesc('hard_share')
+            ->values();
+
+        return response()->json(['data' => [
+            'goals' => $goals,
+            'felt_total' => collect($byObjective)->sum('total'),
+            'icebreakers' => $icebreakers,
+        ]]);
+    }
+
+    /**
      * What revision sessions show: how secure each learning goal is, which
      * mistakes keep appearing, and who is struggling. Revision evidence is
      * kept apart from mastery, so nothing here changes a student's grade.

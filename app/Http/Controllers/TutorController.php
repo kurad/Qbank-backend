@@ -1577,6 +1577,90 @@ class TutorController extends Controller
         ]);
     }
 
+    /**
+     * One-tap "how did that go?" for a learning goal: easy | ok | hard.
+     * Adapts the Tutor's next start and feeds a class-level view for the
+     * teacher. It never affects mastery or progress.
+     */
+    public function objectiveCheckin(Request $request, TutorSession $tutorSession, int $objective)
+    {
+        $this->authorizeStudentSession($request, $tutorSession);
+
+        $data = $request->validate([
+            'felt' => ['required', 'in:easy,ok,hard'],
+        ]);
+
+        $sessionObjective = $tutorSession->objectives()->whereKey($objective)->firstOrFail();
+        $sessionObjective->update(['felt' => $data['felt']]);
+
+        return response()->json(['data' => ['id' => $sessionObjective->id, 'felt' => $sessionObjective->felt]]);
+    }
+
+    /**
+     * A short optional icebreaker after a finished goal. The teacher's class
+     * setting decides whether and how often. Never marked, never evidence.
+     */
+    public function objectiveIcebreaker(Request $request, TutorSession $tutorSession, int $objective)
+    {
+        $this->authorizeStudentSession($request, $tutorSession);
+
+        $sessionObjective = $tutorSession->objectives()->whereKey($objective)->firstOrFail();
+        $tutorSession->loadMissing('learningPeriod');
+        $setting = $tutorSession->learningPeriod?->tutor_icebreakers ?? 'occasional';
+
+        $none = fn () => response()->json(['data' => ['eligible' => false]]);
+
+        if ($setting === 'off'
+            || $sessionObjective->icebreaker_state !== null
+            || !in_array(strtolower((string) $sessionObjective->status), ['completed', 'mastered'], true)) {
+            return $none();
+        }
+
+        $others = $tutorSession->objectives()
+            ->where('id', '!=', $sessionObjective->id)
+            ->whereNotNull('icebreaker_state')
+            ->orderBy('objective_order')
+            ->get(['objective_order', 'icebreaker_state']);
+
+        // Learners who keep skipping them get fewer.
+        $lastTwo = $others->take(-2)->pluck('icebreaker_state');
+        if ($lastTwo->count() === 2 && $lastTwo->every(fn ($state) => $state === 'skipped')) {
+            return $none();
+        }
+
+        if ($setting === 'occasional') {
+            $previous = $others->firstWhere('objective_order', (int) $sessionObjective->objective_order - 1);
+            if ($previous || $others->last()?->icebreaker_state === 'skipped') {
+                return $none();
+            }
+        }
+
+        $icebreaker = $this->ai->icebreaker($tutorSession, $sessionObjective->load('learningObjective'));
+        if (!$icebreaker) {
+            return $none();
+        }
+
+        $sessionObjective->update(['icebreaker_state' => 'shown']);
+
+        return response()->json(['data' => ['eligible' => true] + $icebreaker]);
+    }
+
+    public function objectiveIcebreakerRespond(Request $request, TutorSession $tutorSession, int $objective)
+    {
+        $this->authorizeStudentSession($request, $tutorSession);
+
+        $data = $request->validate([
+            'action' => ['required', 'in:tried,skipped'],
+        ]);
+
+        $sessionObjective = $tutorSession->objectives()->whereKey($objective)->firstOrFail();
+        if ($sessionObjective->icebreaker_state === 'shown') {
+            $sessionObjective->update(['icebreaker_state' => $data['action']]);
+        }
+
+        return response()->json(['data' => ['icebreaker_state' => $sessionObjective->icebreaker_state]]);
+    }
+
     /** Mark a revision exercise. Never changes mastery or blocks progress. */
     public function revisionAnswer(
         Request $request,
@@ -1884,7 +1968,7 @@ class TutorController extends Controller
 
                 'group:id,group_name,class_code',
 
-                'learningPeriod:id,group_id,grade_subject_id,title,description,start_date,end_date,status',
+                'learningPeriod:id,group_id,grade_subject_id,title,description,start_date,end_date,status,tutor_mode,tutor_tone,tutor_icebreakers',
 
                 'gradeSubject.subject:id,name',
 

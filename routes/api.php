@@ -344,6 +344,9 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::post('/tutor/sessions/{tutorSession}/revision/practice', [TutorController::class, 'revisionPractice'])->middleware('throttle:30,1');
     Route::post('/tutor/sessions/{tutorSession}/revision/practice/{checkpointMessage}/answer', [TutorController::class, 'revisionAnswer'])->middleware('throttle:60,1');
     Route::post('/tutor/sessions/{tutorSession}/revision/advance', [TutorController::class, 'revisionAdvance']);
+    Route::post('/tutor/sessions/{tutorSession}/objectives/{objective}/checkin', [TutorController::class, 'objectiveCheckin'])->middleware('throttle:60,1');
+    Route::post('/tutor/sessions/{tutorSession}/objectives/{objective}/icebreaker', [TutorController::class, 'objectiveIcebreaker'])->middleware('throttle:20,1');
+    Route::post('/tutor/sessions/{tutorSession}/objectives/{objective}/icebreaker/respond', [TutorController::class, 'objectiveIcebreakerRespond'])->middleware('throttle:60,1');
     Route::post(
         '/tutor/sessions/{tutorSession}/next-objective',
         [TutorController::class, 'nextObjective']
@@ -609,6 +612,7 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::get('/teacher/support/needs-review', [LearningSupportController::class, 'teacherNeedsReview']);
     Route::get('/teacher/support/stalled-learners', [LearningSupportController::class, 'teacherStalledLearners']);
     Route::get('/teacher/support/revision-evidence', [LearningSupportController::class, 'teacherRevisionEvidence']);
+    Route::get('/teacher/support/objective-feedback', [LearningSupportController::class, 'teacherObjectiveFeedback']);
     Route::get('/teacher/support/threads', [LearningSupportController::class, 'teacherThreads']);
     Route::post('/teacher/support/threads', [LearningSupportController::class, 'createThread']);
     Route::post('/teacher/support/threads/{thread}/messages', [LearningSupportController::class, 'addMessage']);

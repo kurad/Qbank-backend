@@ -24,6 +24,8 @@ class LearningPeriod extends Model
         'published_at',
         'require_formative_assessment',
         'tutor_mode',
+        'tutor_tone',
+        'tutor_icebreakers',
     ];
 
     protected $casts = [
