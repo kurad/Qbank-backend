@@ -444,6 +444,24 @@ class QuestionController extends Controller
 
     private function validateQuestionData(Request $request): array
     {
+        $validated = $this->validateQuestionDataCore($request);
+
+        // Writing rubric: only open-ended questions carry one, and its total becomes the question's marks.
+        if ($request->has('writing_rubric') || ($validated['question_type'] ?? null) !== 'open_ended') {
+            $rubric = ($validated['question_type'] ?? $request->input('question_type')) === 'open_ended'
+                ? \App\Support\WritingRubric::clean($request->input('writing_rubric'))
+                : null;
+            $validated['writing_rubric'] = $rubric;
+            if ($rubric) {
+                $validated['marks'] = \App\Support\WritingRubric::total($rubric);
+            }
+        }
+
+        return $validated;
+    }
+
+    private function validateQuestionDataCore(Request $request): array
+    {
         $type = $request->input('question_type');
 
         $rules = [
@@ -2499,10 +2517,16 @@ TEXT;
                 ? '[{"left_index":0,"right_index":0}]'
                 : '""';
 
+            // Language subjects: write the questions in the language being taught.
+            $languageProfile = \App\Support\LanguageProfiles::forGradeSubject($topic->gradeSubject);
+            $languageRule = $languageProfile
+                ? "LANGUAGE\nThis is a {$languageProfile['name']} language subject. Write the question text, options and model answers in {$languageProfile['name']} unless the learning objective explicitly requires another language (for example translation). Use standard orthography. {$languageProfile['notes']}\nFor writing tasks, state the audience, purpose and expected length in the question.\n\n"
+                : '';
+
             $prompt = <<<PROMPT
 Generate exactly {$count} original, teacher-ready assessment question(s).
 
-CURRICULUM TARGET
+{$languageRule}CURRICULUM TARGET
 Subject: {$subjectName}
 Grade: {$gradeName}
 Unit: {$unitName}

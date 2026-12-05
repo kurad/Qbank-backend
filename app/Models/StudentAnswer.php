@@ -18,11 +18,13 @@ class StudentAnswer extends Model
         'reviewed_by',
         'reviewed_at',
         'teacher_feedback',
+        'rubric_scores',
         'confidence_score',
         'submitted_at',
     ];
     protected $casts = [
         'answer' => 'array',      // ✅ this is the key
+        'rubric_scores' => 'array',
         'is_correct' => 'boolean',
         'submitted_at' => 'datetime',
         'reviewed_at' => 'datetime',

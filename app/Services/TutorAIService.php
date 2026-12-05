@@ -2866,9 +2866,12 @@ PROMPT;
      */
     protected function englishLearningPolicy(TutorSession $session): string
     {
-        $subject = strtolower(trim((string) ($session->gradeSubject?->subject?->name ?? '')));
-        if (!preg_match('/\benglish\b/u', $subject)) {
+        $profile = \App\Support\LanguageProfiles::forGradeSubject($session->gradeSubject);
+        if (!$profile) {
             return '';
+        }
+        if ($profile['key'] !== 'english') {
+            return $this->otherLanguagePolicy($profile, false);
         }
 
         return <<<'POLICY'
@@ -2887,12 +2890,39 @@ ENGLISH-LANGUAGE LEARNING SUPPORT (ONLY FOR ENGLISH)
 POLICY;
     }
 
+    /** Teaching and fairness rules for non-English language subjects (Kinyarwanda, French, Kiswahili). */
+    protected function otherLanguagePolicy(array $profile, bool $evaluation): string
+    {
+        $name = $profile['name'];
+        $notes = $profile['notes'];
+
+        if ($evaluation) {
+            return "============================================================\n{$name} EVALUATION FAIRNESS\n============================================================\n"
+                . "- Evaluate ONLY the target skill in the approved objective and the specific question, not overall {$name} fluency unless the objective requires it.\n"
+                . "- Accept equivalent correct answers, reasonable spelling or punctuation variants, valid regional variation and alternative phrasing that shows the target skill.\n"
+                . "- Do not accept an answer that changes the required meaning or misses the target grammatical point merely because it shares keywords.\n"
+                . "- Language notes: {$notes}\n"
+                . "- Keep the application's required JSON output, classification and scoring conventions.";
+        }
+
+        return "============================================================\n{$name} LEARNING SUPPORT\n============================================================\n"
+            . "- Teach the CURRENT approved learning objective using the teacher's material. Do not invent syllabus requirements.\n"
+            . "- Use {$name} for examples and practice. Explain in the language the student writes in; if the student writes in English, explain in English and give {$name} examples.\n"
+            . "- Invite the student to notice and correct an error before giving the full correction, with one clue. If they ask directly for the correction, give it and explain the rule simply.\n"
+            . "- Distinguish genuine errors from acceptable variation. Language notes: {$notes}\n"
+            . "- Give at most two actionable improvements at a time, quote a short excerpt of the student's work, and preserve their meaning and voice.\n"
+            . "- A guided correction is not evidence of formal mastery; leave checkpoints, grading and progression to the application.";
+    }
+
     /** English-specific grading interpretation, without changing scoring or schemas. */
     protected function englishEvaluationPolicy(TutorSession $session): string
     {
-        $subject = strtolower(trim((string) ($session->gradeSubject?->subject?->name ?? '')));
-        if (!preg_match('/\benglish\b/u', $subject)) {
+        $profile = \App\Support\LanguageProfiles::forGradeSubject($session->gradeSubject);
+        if (!$profile) {
             return '';
+        }
+        if ($profile['key'] !== 'english') {
+            return $this->otherLanguagePolicy($profile, true);
         }
 
         return <<<'POLICY'

@@ -16,7 +16,21 @@ class GradeSubject extends Model
         'teacher_id',
         'grade_level_id',
         'subject_id',
+        'language_profile',
     ];
+
+    protected $appends = ['language'];
+
+    /** The language this subject teaches (detected from its name unless set), or null. */
+    public function getLanguageAttribute(): ?array
+    {
+        if (!$this->language_profile && !$this->relationLoaded('subject')) {
+            return null; // avoid a query per row when the subject is not loaded
+        }
+        $profile = \App\Support\LanguageProfiles::forGradeSubject($this);
+
+        return $profile ? ['key' => $profile['key'], 'label' => $profile['label']] : null;
+    }
 
     /*
     |--------------------------------------------------------------------------

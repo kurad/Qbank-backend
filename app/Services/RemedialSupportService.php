@@ -111,6 +111,7 @@ class RemedialSupportService
 
         $missingBy = $this->overdueByClass($groupIds, $membersByGroup, $now, $since);
         $tutorBy = $this->tutorEvidence($studentIds, $since);
+        $writingBy = $this->writingEvidence($groupIds, $membersByGroup, $now, $since, $passMark);
 
         // ---- decisions already taken ---------------------------------------------
         $referrals = DB::table('remedial_referrals')->where('school_id', $schoolId)->get()
@@ -159,6 +160,11 @@ class RemedialSupportService
                 $tutor = $tutorBy[$sid][$group->grade_subject_id] ?? ['struggling' => 0, 'hard' => 0];
                 if ($tutor['struggling'] > 0) {
                     $signals[] = ['key' => 'tutor', 'text' => $tutor['struggling'] . ' Tutor goal' . ($tutor['struggling'] === 1 ? '' : 's') . ' not secured after repeated tries'];
+                }
+
+                $writing = $writingBy[$gid][$sid] ?? null;
+                if ($writing && $writing['late'] > 0) {
+                    $signals[] = ['key' => 'writing_late', 'text' => $writing['late'] . ' writing task' . ($writing['late'] === 1 ? '' : 's') . ' past due and not handed in'];
                 }
 
                 $last = $activity[$sid]['last'] ?? null;
@@ -291,6 +297,46 @@ class RemedialSupportService
      * more tries with under half correct, or two or more revision tries with
      * under half right.
      */
+    /** Writing Studio evidence per class and student: overdue tasks not handed in, marked writing average. */
+    private function writingEvidence(array $groupIds, array $membersByGroup, Carbon $now, Carbon $since, int $passMark): array
+    {
+        if (!$groupIds || !\Illuminate\Support\Facades\Schema::hasTable('writing_tasks')) {
+            return [];
+        }
+
+        $tasks = DB::table('writing_tasks')->whereIn('group_id', $groupIds)->where('created_at', '>=', $since)->get(['id', 'group_id', 'due_at', 'max_marks']);
+        if ($tasks->isEmpty()) {
+            return [];
+        }
+        $subs = DB::table('writing_submissions')->whereIn('writing_task_id', $tasks->pluck('id'))->get()->groupBy('writing_task_id');
+
+        $out = [];
+        foreach ($tasks as $task) {
+            $bySubmission = collect($subs[$task->id] ?? [])->keyBy('student_id');
+            foreach ($membersByGroup[$task->group_id] ?? [] as $sid) {
+                $cell = &$out[$task->group_id][$sid];
+                $cell ??= ['late' => 0, 'marked' => 0, 'sum' => 0.0, 'average' => null];
+                $sub = $bySubmission->get($sid);
+                $handedIn = $sub && in_array($sub->status, ['submitted', 'marked'], true);
+
+                if (!$handedIn && $task->due_at && Carbon::parse($task->due_at)->lt($now)) {
+                    $cell['late']++;
+                }
+                if ($sub && $sub->status === 'marked' && $sub->total_marks !== null && (float) $task->max_marks > 0) {
+                    $cell['marked']++;
+                    $cell['sum'] += (float) $sub->total_marks / (float) $task->max_marks * 100;
+                }
+                unset($cell);
+            }
+        }
+        foreach ($out as $gid => $students) {
+            foreach ($students as $sid => $cell) {
+                $out[$gid][$sid]['average'] = $cell['marked'] ? round($cell['sum'] / $cell['marked'], 1) : null;
+            }
+        }
+        return $out;
+    }
+
     private function tutorEvidence(array $studentIds, Carbon $since): array
     {
         $out = [];

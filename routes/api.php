@@ -616,6 +616,25 @@ Route::middleware(['auth:sanctum', 'token.not_expired'])->group(function () {
     Route::get('/teacher/support/stalled-learners', [LearningSupportController::class, 'teacherStalledLearners']);
     Route::get('/teacher/support/revision-evidence', [LearningSupportController::class, 'teacherRevisionEvidence']);
     Route::get('/teacher/support/objective-feedback', [LearningSupportController::class, 'teacherObjectiveFeedback']);
+    // Language Writing Studio
+    Route::get('/student/writing', [\App\Http\Controllers\StudentWritingController::class, 'index']);
+    Route::get('/student/writing/{task}', [\App\Http\Controllers\StudentWritingController::class, 'show'])->whereNumber('task');
+    Route::put('/student/writing/{task}/draft', [\App\Http\Controllers\StudentWritingController::class, 'save'])->whereNumber('task')->middleware('throttle:120,1');
+    Route::post('/student/writing/{task}/feedback', [\App\Http\Controllers\StudentWritingController::class, 'feedback'])->whereNumber('task')->middleware('throttle:8,1');
+    Route::post('/student/writing/{task}/submit', [\App\Http\Controllers\StudentWritingController::class, 'submit'])->whereNumber('task')->middleware('throttle:10,1');
+    Route::prefix('teacher/writing')->group(function () {
+        $c = \App\Http\Controllers\TeacherWritingController::class;
+        Route::get('/setup', [$c, 'setup']);
+        Route::put('/subjects/{gradeSubject}/language', [$c, 'setLanguage'])->whereNumber('gradeSubject');
+        Route::get('/tasks', [$c, 'tasks']);
+        Route::post('/tasks', [$c, 'storeTask']);
+        Route::put('/tasks/{task}', [$c, 'updateTask'])->whereNumber('task');
+        Route::get('/tasks/{task}/submissions', [$c, 'submissions'])->whereNumber('task');
+        Route::get('/tasks/{task}/patterns', [$c, 'patterns'])->whereNumber('task');
+        Route::get('/tasks/{task}/export', [$c, 'export'])->whereNumber('task');
+        Route::get('/submissions/{submission}', [$c, 'submission'])->whereNumber('submission');
+        Route::put('/submissions/{submission}/mark', [$c, 'mark'])->whereNumber('submission');
+    });
     Route::get('/teacher/weak-objectives', [\App\Http\Controllers\TeacherWeakObjectivesController::class, 'index']);
     Route::get('/teacher/weak-objectives/export', [\App\Http\Controllers\TeacherWeakObjectivesController::class, 'export']);
     Route::get('/teacher/support/threads', [LearningSupportController::class, 'teacherThreads']);

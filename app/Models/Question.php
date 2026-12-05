@@ -41,12 +41,14 @@ class Question extends Model
         'source',
         'status',
         'is_assessment_eligible',
+        'writing_rubric',
     ];
 
     protected $casts = [
         'options' => 'array',
         'correct_answer' => 'array',
         'stimulus' => 'array',
+        'writing_rubric' => 'array',
         'is_math' => 'boolean',
         'is_chemistry' => 'boolean',
         'multiple_answers' => 'boolean',

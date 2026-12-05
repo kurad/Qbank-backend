@@ -145,17 +145,15 @@ class TeacherGradebookController extends Controller
         $validated = $request->validate([
             'points' => ['required', 'numeric', 'min:0'],
             'feedback' => ['nullable', 'string', 'max:3000'],
+            'rubric_scores' => ['nullable', 'array'],
         ]);
+        $rubric = \App\Support\WritingRubric::resolve($answer, $validated['rubric_scores'] ?? null);
+        $points = $rubric ? $rubric[1] : (float) $validated['points'];
 
-        return response()->json([
-            'message' => 'Formative response reviewed successfully.',
-            'data' => $this->gradebook->reviewFormativeAnswer(
-                $request->user(),
-                $answer,
-                (float) $validated['points'],
-                $validated['feedback'] ?? null
-            ),
-        ]);
+        $data = $this->gradebook->reviewFormativeAnswer($request->user(), $answer, $points, $validated['feedback'] ?? null);
+        $this->storeRubricScores($answer, $rubric);
+
+        return response()->json(['message' => 'Formative response reviewed successfully.', 'data' => $data]);
     }
 
     public function reviewAssignedAnswer(Request $request, StudentAnswer $answer)
@@ -163,11 +161,14 @@ class TeacherGradebookController extends Controller
         $validated = $request->validate([
             'points' => ['required', 'numeric', 'min:0'],
             'feedback' => ['nullable', 'string', 'max:3000'],
+            'rubric_scores' => ['nullable', 'array'],
         ]);
-        return response()->json([
-            'message' => 'Assigned assessment response reviewed.',
-            'data' => $this->gradebook->reviewAssignedAnswer($request->user(), $answer, (float) $validated['points'], $validated['feedback'] ?? null),
-        ]);
+        $rubric = \App\Support\WritingRubric::resolve($answer, $validated['rubric_scores'] ?? null);
+        $points = $rubric ? $rubric[1] : (float) $validated['points'];
+        $data = $this->gradebook->reviewAssignedAnswer($request->user(), $answer, $points, $validated['feedback'] ?? null);
+        $this->storeRubricScores($answer, $rubric);
+
+        return response()->json(['message' => 'Assigned assessment response reviewed.', 'data' => $data]);
     }
 
     public function publishAssignedResults(Request $request, \App\Models\StudentAssessment $attempt)
@@ -209,17 +210,23 @@ class TeacherGradebookController extends Controller
         $validated = $request->validate([
             'points' => ['required', 'numeric', 'min:0'],
             'feedback' => ['nullable', 'string', 'max:3000'],
+            'rubric_scores' => ['nullable', 'array'],
         ]);
+        $rubric = \App\Support\WritingRubric::resolve($answer, $validated['rubric_scores'] ?? null);
+        $points = $rubric ? $rubric[1] : (float) $validated['points'];
 
-        return response()->json([
-            'message' => 'Response graded successfully.',
-            'data' => $this->gradebook->reviewAnswer(
-                $request->user(),
-                $answer,
-                (float) $validated['points'],
-                $validated['feedback'] ?? null
-            ),
-        ]);
+        $data = $this->gradebook->reviewAnswer($request->user(), $answer, $points, $validated['feedback'] ?? null);
+        $this->storeRubricScores($answer, $rubric);
+
+        return response()->json(['message' => 'Response graded successfully.', 'data' => $data]);
+    }
+
+    /** Keep the per-criterion marks next to the total once the review itself has been accepted. */
+    private function storeRubricScores(StudentAnswer $answer, ?array $rubric): void
+    {
+        if ($rubric) {
+            StudentAnswer::whereKey($answer->id)->update(['rubric_scores' => json_encode($rubric[0])]);
+        }
     }
 
     public function export(Request $request): StreamedResponse

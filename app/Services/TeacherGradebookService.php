@@ -576,7 +576,7 @@ class TeacherGradebookService
                     ->whereIn('groups.id', $groupIds)
                     ->select('groups.id', 'group_name', 'grade_subject_id', 'academic_year'),
                 'assessment.assessmentQuestions.question:id,marks',
-                'studentAnswers.question:id,question_type,question,options,marks,correct_answer,explanation,question_image,correct_answer_image,learning_objective_id',
+                'studentAnswers.question:id,question_type,question,options,marks,correct_answer,explanation,question_image,correct_answer_image,learning_objective_id,writing_rubric',
                 'studentAnswers.question.learningObjective:id,code,objective',
                 'studentAnswers.reviewedBy:id,name',
                 'studentAnswers.markReviews.reviewer:id,name',
@@ -641,6 +641,8 @@ class TeacherGradebookService
                             'reviewed_at' => optional($answer->reviewed_at)->toDateTimeString(),
                             'reviewed_by' => $answer->reviewedBy?->name,
                             'teacher_feedback' => $answer->teacher_feedback,
+                            'writing_rubric' => $question?->writing_rubric,
+                            'rubric_scores' => $answer->rubric_scores,
                             'review_count' => $reviews->count(),
                             'review_history' => $reviews->map(fn ($review) => [
                                 'id' => $review->id,
@@ -745,7 +747,7 @@ class TeacherGradebookService
             ->where('is_excluded', true)->get()->groupBy('assessment_id');
         return $query
             ->with([
-                'question:id,question_type,question,marks,question_image,learning_objective_id',
+                'question:id,question_type,question,marks,question_image,learning_objective_id,writing_rubric',
                 'question.learningObjective:id,code,objective',
                 'studentAssessment:id,student_id,assessment_id,status,score,max_score,completed_at',
                 'studentAssessment.student:id,name,email',
@@ -778,6 +780,8 @@ class TeacherGradebookService
                     'question_image_url' => $question?->question_image_url,
                     'answer' => $answer->answer,
                     'marks' => (float) ($question?->marks ?? 0),
+                    'writing_rubric' => $question?->writing_rubric,
+                    'rubric_scores' => $answer->rubric_scores,
                     'objective_code' => $question?->learningObjective?->code,
                     'objective' => $question?->learningObjective?->objective,
                     'completed_at' => optional($attempt?->completed_at)->toDateTimeString(),
@@ -899,7 +903,7 @@ class TeacherGradebookService
                 'assessment.groups' => fn ($q) => $q
                     ->whereIn('groups.id', $groupIds)
                     ->select('groups.id', 'group_name'),
-                'studentAnswers.question:id,question_type,question,options,correct_answer,marks,explanation,question_image,learning_objective_id',
+                'studentAnswers.question:id,question_type,question,options,correct_answer,marks,explanation,question_image,learning_objective_id,writing_rubric',
                 'studentAnswers.question.learningObjective:id,code,objective',
                 'studentAnswers.reviewedBy:id,name',
                 'studentAnswers.markReviews.reviewer:id,name',
@@ -936,6 +940,8 @@ class TeacherGradebookService
                                 : $answer->is_correct,
                             'current_is_correct' => $answer->is_correct,
                             'teacher_feedback' => $answer->teacher_feedback,
+                            'writing_rubric' => $question?->writing_rubric,
+                            'rubric_scores' => $answer->rubric_scores,
                             'reviewed_at' => optional($answer->reviewed_at)->toDateTimeString(),
                             'reviewed_by' => $answer->reviewedBy?->name,
                             'review_count' => $reviews->count(),
